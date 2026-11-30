@@ -4,11 +4,11 @@ generated_at = "2026-08-14"
 [[repository]]
 id = "desktop-commons"
 github = "MasonRhodesDev/desktop-commons"
-visibility = "private"
+visibility = "public"
 lifecycle = "active"
 role = "architecture"
 responsibilities = ["ecosystem registry", "architecture barriers", "cross-repository decisions"]
-depends_on = []
+depends_on = ["xdg-paths"]
 
 [[repository]]
 id = "hypr-de"
@@ -17,7 +17,7 @@ visibility = "public"
 lifecycle = "active"
 role = "session-config"
 responsibilities = ["packaged Hyprland configuration", "runtime package set", "default configuration"]
-depends_on = ["hyprstate", "linux-multi-theme-toggle", "logind-idle-control", "sni-watcher", "waybar-workspace-buttons", "vigil", "hypr-de-extras"]
+depends_on = ["hyprstate", "dials", "linux-multi-theme-toggle", "logind-idle-control", "sni-watcher", "waybar-workspace-buttons", "vigil", "hypr-de-extras"]
 
 [[repository]]
 id = "dotfiles"
@@ -26,7 +26,7 @@ visibility = "public"
 lifecycle = "active"
 role = "personal-overlay"
 responsibilities = ["machine-specific configuration", "personal package selection", "home-manager flake deployment"]
-depends_on = ["hypr-de", "hyprstate", "linux-multi-theme-toggle"]
+depends_on = ["hypr-de", "hyprstate", "linux-multi-theme-toggle", "vigil", "logind-idle-control", "waybar-workspace-buttons"]
 
 [[repository]]
 id = "hyprstate"
@@ -35,7 +35,7 @@ visibility = "public"
 lifecycle = "active"
 role = "session-policy"
 responsibilities = ["lid and suspend policy", "display profile application", "power and GPU policy", "session telemetry"]
-depends_on = ["monitor-profiles", "xdg-paths", "logind-session", "hypr-ipc"]
+depends_on = ["monitor-profiles", "xdg-paths", "logind-session", "hypr-ipc", "desktop-commons"]
 
 [[repository]]
 id = "dials"
@@ -44,7 +44,7 @@ visibility = "public"
 lifecycle = "active"
 role = "settings-surface"
 responsibilities = ["desktop settings window", "display profile editing", "per-display wallpaper selection", "power policy editing", "live policy explanation", "launching external settings tools from XDG desktop entries"]
-depends_on = ["hyprstate", "monitor-profiles", "slint-kit", "xdg-paths", "appearance-profiles", "linux-multi-theme-toggle"]
+depends_on = ["hyprstate", "monitor-profiles", "slint-kit", "xdg-paths", "appearance-profiles", "linux-multi-theme-toggle", "hypr-qa"]
 
 [[repository]]
 id = "monitor-profiles"
@@ -72,7 +72,7 @@ visibility = "public"
 lifecycle = "active"
 role = "theme-engine"
 responsibilities = ["Material You palette generation", "application theme fan-out", "theme configuration"]
-depends_on = ["appearance-profiles", "schema-tui", "xdg-paths"]
+depends_on = ["appearance-profiles", "monitor-profiles", "schema-tui", "xdg-paths"]
 
 [[repository]]
 id = "slint-kit"
@@ -99,7 +99,7 @@ visibility = "public"
 lifecycle = "active"
 role = "desktop-service"
 responsibilities = ["offline speech recognition", "focused-window text injection", "dictation HUD and tray"]
-depends_on = ["schema-tui", "xdg-paths", "logind-session", "hypr-ipc", "slint-idle-runtime"]
+depends_on = ["schema-tui", "xdg-paths", "hypr-ipc", "slint-idle-runtime", "rust-platform-kit"]
 
 [[repository]]
 id = "logind-idle-control"
@@ -126,7 +126,7 @@ visibility = "public"
 lifecycle = "active"
 role = "login-and-lock"
 responsibilities = ["bare-KMS greetd greeter", "multi-monitor login layout", "ext-session-lock-v1 session lock"]
-depends_on = ["monitor-profiles", "xdg-paths", "slint-idle-runtime"]
+depends_on = ["monitor-profiles", "appearance-profiles", "slint-kit", "xdg-paths", "slint-idle-runtime", "desktop-commons"]
 
 [[repository]]
 id = "greetd-game-mode"
@@ -255,4 +255,58 @@ visibility = "public"
 lifecycle = "active"
 role = "delivery"
 responsibilities = ["COPR hosting for third-party hypr-DE deps that Fedora and other COPRs do not ship", "Arch PKGBUILD for overskride"]
+depends_on = []
+
+[[repository]]
+id = "rust-platform-kit"
+github = "MasonRhodesDev/rust-platform-kit"
+visibility = "public"
+lifecycle = "active"
+role = "ui-library"
+responsibilities = ["session presence on Linux and macOS", "macOS privacy permission checks and prompts"]
+depends_on = ["logind-session"]
+
+[[repository]]
+id = "hyprhands"
+github = "MasonRhodesDev/hyprhands"
+visibility = "public"
+lifecycle = "active"
+role = "agent-tooling"
+responsibilities = ["Hyprland screen capture for agents", "pointer and keyboard input for agents", "owner takeover detection", "framed stdio protocol"]
+depends_on = []
+
+[[repository]]
+id = "vmkit"
+github = "MasonRhodesDev/vmkit"
+visibility = "public"
+lifecycle = "active"
+role = "qa-tooling"
+responsibilities = ["QEMU guest boot and control over QMP", "guest screen capture and input", "timeline recording and frame checks"]
+depends_on = []
+
+[[repository]]
+id = "hypr-qa"
+github = "MasonRhodesDev/hypr-qa"
+visibility = "public"
+lifecycle = "active"
+role = "qa-tooling"
+responsibilities = ["Hyprland guest profiles", "scenario TOML runner", "per-step QA reports"]
+depends_on = ["vmkit", "hyprhands"]
+
+[[repository]]
+id = "steam-scale"
+github = "MasonRhodesDev/steam-scale"
+visibility = "public"
+lifecycle = "active"
+role = "app-integration"
+responsibilities = ["per-monitor fractional scaling for the Steam client on Wayland"]
+depends_on = []
+
+[[repository]]
+id = "bt-stale-bond-guard"
+github = "MasonRhodesDev/bt-stale-bond-guard"
+visibility = "public"
+lifecycle = "active"
+role = "desktop-service"
+responsibilities = ["stale BlueZ LE bond removal", "automatic re-pair on sync button"]
 depends_on = []
