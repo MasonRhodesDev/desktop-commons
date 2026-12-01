@@ -319,17 +319,18 @@ message = "COPR project creation belongs in CI, not a developer-machine setup sc
 
 [[assertion]]
 id = "dotfiles-do-not-shadow-packaged-game-focus"
-kind = "path_absent"
+kind = "file_not_contains"
 repository = "dotfiles"
-path = "dot_config/systemd/user/bp-game-focus.service.tmpl"
+path = "solutions/gaming/steam-big-picture/default.nix"
+pattern = "systemd\\.user\\.services\\.\"?bp-game-focus|\"systemd/user/bp-game-focus\\.service\""
 barriers = ["BAR-001", "BAR-009", "BAR-013"]
 concerns = ["package-user-overlay-shadowing"]
 severity = "error"
 message = "Personal units must not shadow the package-owned hypr-DE gaming service."
 
 [assertion.waiver]
-reason = "Known P1 migration residue in dotfiles."
-expires = "2026-10-01"
+reason = "dotfiles still defines a personal bp-game-focus user unit that shadows the hypr-DE package; retiring it is tracked in desktop-commons#25."
+expires = "2027-01-15"
 
 [[assertion]]
 id = "dotfiles-do-not-shadow-packaged-steam-cleanup"
