@@ -16,9 +16,22 @@ fn in_child() -> bool {
     true
 }
 
+const WORKER_PANIC_LINE: u32 = line!() + 2;
 fn worker_panic() -> ! {
     let _ = std::thread::spawn(|| panic!("hunter2")).join();
     std::process::exit(0);
+}
+
+const MAIN_PANIC_LINE: u32 = line!() + 2;
+fn main_panic() -> ! {
+    panic!("hunter2")
+}
+
+fn reported_place(stderr: &str, line: u32) -> bool {
+    let expected = format!("exit_on_panic.rs:{line}; exiting");
+    stderr
+        .lines()
+        .any(|reported| reported.starts_with("panic at ") && reported.ends_with(&expected))
 }
 
 enum Stderr {
@@ -111,9 +124,7 @@ fn a_worker_panic_exits_101_and_names_only_the_place() {
         exit.stderr
     );
     assert!(
-        exit.stderr.lines().any(|line| line.starts_with("panic at ")
-            && line.contains("exit_on_panic.rs:")
-            && line.ends_with("; exiting")),
+        reported_place(&exit.stderr, WORKER_PANIC_LINE),
         "{}",
         exit.stderr
     );
@@ -123,12 +134,17 @@ fn a_worker_panic_exits_101_and_names_only_the_place() {
 #[test]
 fn a_main_thread_panic_exits_101() {
     if in_child() {
-        panic!("hunter2");
+        main_panic();
     }
     let exit = run("a_main_thread_panic_exits_101", Stderr::Read);
     assert_eq!(
         (exit.signal, exit.code),
         (None, Some(101)),
+        "{}",
+        exit.stderr
+    );
+    assert!(
+        reported_place(&exit.stderr, MAIN_PANIC_LINE),
         "{}",
         exit.stderr
     );
