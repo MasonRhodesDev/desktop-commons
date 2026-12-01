@@ -18,7 +18,11 @@ const ROOM: usize = MAX_LINE - 1 - TRUNCATED.len();
 /// /proc cannot reopen, described at `write_if_room`; a regular file can
 /// still wait on its disk. A tty that /proc cannot reopen and that is not
 /// the controlling terminal loses the line, as under `su -c`, which starts a
-/// new session. Control characters are escaped as `\n`,
+/// new session. A process in a background process group whose terminal has
+/// TOSTOP set is stopped by SIGTTOU when it writes that terminal, by either
+/// route, so `say!` can wait there until the job is foregrounded; nothing in
+/// it ignores SIGTTOU, because a disposition is process wide and another
+/// thread may change it. Control characters are escaped as `\n`,
 /// `\xNN` or, past ASCII, `\u{NN}`, so a message cannot start a second line.
 /// A backslash is escaped as `\\`, so a literal `\n` in a message reads
 /// differently from an escaped newline.
@@ -82,7 +86,8 @@ pub fn out(args: fmt::Arguments<'_>) {
     let _ = stdout.write_all(b"\n");
 }
 
-/// Writes a finished record to stderr as is, on the same terms as `say!`.
+/// Writes a finished record to stderr as is, on the same terms as `say!`,
+/// including its wait on a terminal that stops background writers.
 pub fn emit(record: &[u8]) {
     let errno = errno();
     write_record(libc::STDERR_FILENO, record);
