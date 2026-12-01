@@ -121,7 +121,7 @@ flowchart LR
 | [deck-tenant](https://github.com/MasonRhodesDev/deck-tenant) | steam-deck-service | active | rootless package tenant; SteamOS package persistence; per-user service wiring |
 | [desktop-commons](https://github.com/MasonRhodesDev/desktop-commons) | architecture | active | ecosystem registry; architecture barriers; cross-repository decisions |
 | [dials](https://github.com/MasonRhodesDev/dials) | settings-surface | active | desktop settings window; display profile editing; per-display wallpaper selection; power policy editing; live policy explanation; launching external settings tools from XDG desktop entries |
-| [dotfiles](https://github.com/MasonRhodesDev/dotfiles) | personal-overlay | active | machine-specific configuration; personal package selection; chezmoi deployment |
+| [dotfiles](https://github.com/MasonRhodesDev/dotfiles) | personal-overlay | active | machine-specific configuration; personal package selection; home-manager flake deployment |
 | [greetd-config](https://github.com/MasonRhodesDev/greetd-config) | login-configuration | archived | ReGreet under Hyprland; PAM composition; legacy game-mode configuration |
 | [greetd-game-mode](https://github.com/MasonRhodesDev/greetd_game_mode) | alternate-session | active | gamepad-triggered game session; passkey approval gate; greetd dispatch |
 | [hypr-de](https://github.com/MasonRhodesDev/hypr-DE) | session-config | active | packaged Hyprland configuration; runtime package set; default configuration |
