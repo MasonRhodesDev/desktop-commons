@@ -101,7 +101,7 @@ binaries or anything root executes.
 
 - Migration queue: hyprnotice (symlink installer), logind-idle-control
   (has a spec — converge layout), voice-dictation (has a PKGBUILD — add RPM),
-  lmtt, waybar-workspace-buttons, couchcord (when it ships).
+  lmtt, waybar-workspace-buttons.
 
 ## 11. Cross-tool contracts are registered and versioned
 
