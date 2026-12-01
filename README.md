@@ -57,9 +57,11 @@ also fails on waived violations.
 
 ## Rust crates under the vigil-style gates
 
-`vigil-log` (moved from vigil) and `panic-exit` are held to the same gates
-as vigil's crates. Any other crate joins by setting `[lints] workspace = true`
-in its `Cargo.toml`.
+`vigil-log` (moved from vigil) and `panic-exit` are held to the rules of
+vigil's `tests/gates/gate.py`, scoped to these two crates. A crate joins by
+being named in `GATED` in `scripts/rust_gates.py` and in the `GATED` list in
+`.github/workflows/rust.yml`, which the fence checks match, and by setting
+`[lints] workspace = true` as the whole of its `[lints]` table.
 
 - `vigil-log`: `say!` writes one line to stderr. It does not panic or
   allocate, though a `Display` impl it formats can. It drops the line rather
@@ -86,8 +88,9 @@ in its `Cargo.toml`.
 
 | Gate | Where |
 |------|-------|
-| Unsafe fence | `#![forbid(unsafe_code)]` on line 1 of every crate root, or `#![deny(unsafe_code)]` where the crate needs `libc`; `[workspace.lints]` in `Cargo.toml`; no `build.rs` or `.cargo`. `unsafe` and lint allows are counted per file in `scripts/rust-gates-baseline.tsv`, which only shrinks. |
-| Clippy bans | Each crate's `clippy.toml`: `println!`, `eprintln!`, `dbg!`, `std::io::stdout`, `std::io::stderr`, `std::panic::set_hook` and `take_hook`. The lint canary `crates/panic-exit/examples/lint_canary.rs` must fail to build. |
+| Unsafe fence | `#![forbid(unsafe_code)]` on line 1 of every crate root, or `#![deny(unsafe_code)]` where that root's module tree has `unsafe`; `[workspace.lints]` in `Cargo.toml` at deny or forbid. `unsafe` and allows of a lint naming unsafe, clippy, warnings or a rustc group that holds a denied lint are counted per file in `scripts/rust-gates-baseline.tsv`, which only shrinks. |
+| Fence escapes | Refused in a gated crate: a `cfg` on `clippy`, `include!`, `#[path]`, an attribute built from a macro argument, `unsafe` inside a macro, a symlink, a file the gate cannot lex, a build script, a proc macro, a target that is not a listed file in the crate, and a path dependency on an ungated crate. A `.cargo` directory, `.clippy.toml` or toolchain file in a gated crate or any directory above one is refused, and every `bin` must call `panic_exit::exit_on_panic()` first in `main`. |
+| Clippy bans | Each crate's `clippy.toml`: `print!`, `println!`, `eprint!`, `eprintln!`, `dbg!`, `std::io::stdout`, `std::io::stderr`, the `Stdout`, `StdoutLock`, `Stderr` and `StderrLock` types, `std::panic::set_hook` and `take_hook`. The lint canary `crates/panic-exit/examples/lint_canary.rs` must fail to build on every lint and every banned path. |
 | cargo-deny | `deny.toml`, run per crate: yanked crates denied, MIT and Apache-2.0 licences only, one version of each crate, every crate in the resolved closure listed by name, crates.io the only source. Each advisory ignore needs `reason = "expires YYYY-MM-DD: why"` no more than 183 days out. |
 | Panic policy | `panic-exit` tests panic in a child process with stderr readable, on `/dev/full`, on a pipe with no reader and on a full pipe, and with a half line buffered on a full stdout. |
 | Pin | A consumer outside the repository takes both crates by git at the full commit SHA, builds, and must log a line and exit 101 on a panic. |

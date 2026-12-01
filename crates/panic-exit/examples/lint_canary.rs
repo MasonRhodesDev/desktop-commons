@@ -15,9 +15,15 @@ fn two_operations(p: *const u8) -> u8 {
 
 fn main() {
     std::panic::set_hook(std::panic::take_hook());
-    let _ = std::io::stderr();
+    let _ = (std::io::stderr(), std::io::stdout());
+    let _: Option<std::io::Stderr> = None;
+    let _: Option<std::io::StderrLock<'static>> = None;
     let _: Option<std::io::Stdout> = None;
+    let _: Option<std::io::StdoutLock<'static>> = None;
+    print!("canary");
     println!("canary");
+    eprint!("canary");
+    eprintln!("canary");
     let byte = dbg!(0u8);
     let _ = (undocumented(&byte), two_operations(&byte));
 }

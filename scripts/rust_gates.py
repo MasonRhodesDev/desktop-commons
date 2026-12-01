@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Vigil-style gates for the Rust crates that opt into the workspace lints.
+"""Vigil-style gates for the Rust crates named in GATED.
 
-fence       unsafe fence, workspace lint levels, crate-root attributes and the
-            clippy bans; counts unsafe and lint-allow sites per file against
+fence       unsafe fence, workspace lint levels, crate-root attributes, the
+            clippy bans and the rules vigil's tests/gates/gate.py holds its
+            workspace to; counts unsafe and lint-allow sites per file against
             a baseline that only shrinks
 canary      clippy must reject crates/panic-exit/examples/lint_canary.rs for
-            every ban
+            every lint and every banned path
 advisories  each cargo-deny advisory ignore carries a dated expiry
 pin         a consumer outside this repository takes the gated crates by git,
             pinned to the full 40-character commit SHA, and runs them
@@ -14,6 +15,7 @@ pin         a consumer outside this repository takes the gated crates by git,
 import argparse
 import collections
 import datetime
+import functools
 import json
 import os
 import re
@@ -23,11 +25,21 @@ import tempfile
 import tomllib
 
 BASELINE = "scripts/rust-gates-baseline.tsv"
+GATED = ("crates/vigil-log", "crates/panic-exit")
+WORKFLOW = ".github/workflows/rust.yml"
+WORKFLOW_GATED = re.compile(r"^\s*GATED:(.*)$", re.M)
 COUNTED = ("unsafe", "lint-allow")
-UNSAFE_WORD = re.compile(r"\bunsafe\b")
-ALLOW_CALL = re.compile(r"\b(allow|expect|warn)\s*\(")
-WEAKENS = re.compile(r"\bunsafe|\bclippy\b|\bwarnings\b")
+UNSAFE_WORD = re.compile(rb"\bunsafe\b")
+LINT_LEVEL = re.compile(rb"\b(?:allow|expect|warn)\s*\(")
+CFG = re.compile(rb"\bcfg(?:_attr)?\s*!?\s*\(")
+CFG_CLIPPY = re.compile(rb"\bclippy\b(?!\s*::)")
+INCLUDE = re.compile(rb"\binclude\s*!|::\s*include\b|\binclude\s+as\b")
+PATH_ATTRIBUTE = re.compile(rb"#\s*!?\s*\[\s*path\b")
+CFG_ATTR = re.compile(rb"\bcfg_attr\s*\(")
+PATH_KEY = re.compile(rb"\bpath\s*=")
+LINT_CONFIG_NAMES = {".clippy.toml", "rust-toolchain", "rust-toolchain.toml"}
 ROOT_LINES = {"forbid": "#![forbid(unsafe_code)]", "deny": "#![deny(unsafe_code)]"}
+PANIC_HOOK = ["panic_exit", ":", ":", "exit_on_panic", "(", ")", ";"]
 FORBIDDEN_LINTS = {"rust": ["unsafe_op_in_unsafe_fn"]}
 REQUIRED_LINTS = {
     "rust": ["unsafe_code", "unsafe_op_in_unsafe_fn"],
@@ -44,6 +56,8 @@ CLIPPY_BANS = {
     "disallowed-methods": ["std::panic::set_hook", "std::panic::take_hook", "std::io::stderr", "std::io::stdout"],
     "disallowed-types": ["std::io::Stderr", "std::io::StderrLock", "std::io::Stdout", "std::io::StdoutLock"],
 }
+BAN_MESSAGE = re.compile(r"use of a disallowed (macro|method|type) `([^`]+)`")
+BAN_KINDS = {"macro": "disallowed-macros", "method": "disallowed-methods", "type": "disallowed-types"}
 CANARY = "crates/panic-exit/examples/lint_canary.rs"
 CANARY_CMD = ["cargo", "clippy", "--quiet", "-p", "panic-exit", "--example", "lint_canary",
               "--features", "lint-canary", "--message-format=json"]
@@ -74,97 +88,295 @@ class Findings:
         self.details[path, rule].append(detail)
 
 
+class Unlexable(Exception):
+    pass
+
+
+def die(message):
+    sys.exit(f"gate: {message}")
+
+
 def load_toml(path):
     with open(path, "rb") as f:
         return tomllib.load(f)
 
 
-def gated_crates():
-    members = load_toml("Cargo.toml")["workspace"]["members"]
-    return [m for m in members if load_toml(f"{m}/Cargo.toml").get("lints", {}).get("workspace") is True]
+def read_bytes(path):
+    with open(path, "rb") as f:
+        return f.read()
 
 
-def crate_roots(crate):
-    roots = [f"{crate}/src/{name}" for name in ("lib.rs", "main.rs") if os.path.exists(f"{crate}/src/{name}")]
-    for sub in ("src/bin", "tests", "examples", "benches"):
-        folder = f"{crate}/{sub}"
-        if os.path.isdir(folder):
-            roots += sorted(f"{folder}/{n}" for n in os.listdir(folder) if n.endswith(".rs"))
-    return roots
+def neutral_run(argv):
+    with tempfile.TemporaryDirectory() as neutral:
+        result = subprocess.run(argv, cwd=neutral, capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        die(f"{' '.join(argv[:2])}: {result.stderr.strip()}")
+    return result.stdout
 
 
-def rust_files(crate):
-    for top, dirs, files in os.walk(crate):
-        dirs.sort()
-        for name in sorted(files):
-            if name.endswith(".rs"):
-                yield os.path.join(top, name)
+def listed_files():
+    result = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+                            capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        die(f"git ls-files: {result.stderr.strip()}")
+    return [p for p in result.stdout.split("\0")[:-1] if os.path.lexists(p)]
 
 
-def skip_literal(text, i):
-    """The index just past a comment, string or char literal at i, or i if none starts there."""
-    if text.startswith("//", i):
-        end = text.find("\n", i)
-        return len(text) if end < 0 else end
-    if text.startswith("/*", i):
-        end = text.find("*/", i + 2)
-        return len(text) if end < 0 else end + 2
-    raw = re.match(r'b?r(#*)"', text[i:i + 260])
-    if raw and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
-        end = text.find('"' + raw.group(1), i + raw.end())
-        return len(text) if end < 0 else end + 1 + len(raw.group(1))
-    if text[i] == '"':
-        k = i + 1
-        while k < len(text) and text[k] != '"':
-            k += 2 if text[k] == "\\" else 1
-        return k + 1
-    char = re.match(r"'(\\.[^']*|[^\\'])'", text[i:i + 12])
-    return i + char.end() if char else i
+@functools.cache
+def metadata():
+    manifest = os.path.join(os.getcwd(), "Cargo.toml")
+    return json.loads(neutral_run(["cargo", "metadata", "--locked", "--format-version", "1", "--manifest-path", manifest]))
 
 
-def attributes(text):
-    """Every #[...] and #![...] in text, with brackets balanced and comments and literals skipped."""
-    i = 0
+def in_gated(path):
+    return any(path.startswith(crate + "/") for crate in GATED)
+
+
+def governs_gated(directory):
+    return any(
+        directory == "" or crate == directory or crate.startswith(directory + "/") or directory.startswith(crate + "/")
+        for crate in GATED
+    )
+
+
+def balanced(text, start, open_char, close_char):
+    depth, i = 0, start
     while i < len(text):
-        if (past := skip_literal(text, i)) != i:
-            i = past
-            continue
-        if not (text[i] == "#" and (text.startswith("[", i + 1) or text.startswith("![", i + 1))):
+        if text[i] == open_char:
+            depth += 1
+        elif text[i] == close_char:
+            depth -= 1
+            if depth == 0:
+                return text[start : i + 1]
+        i += 1
+    return text[start:]
+
+
+def groups(pattern, text):
+    for match in pattern.finditer(text):
+        yield balanced(text, match.end() - 1, ord("("), ord(")"))
+
+
+def ident_char(c):
+    return c.isalnum() or c == "_"
+
+
+def string_end(text, i):
+    while i < len(text):
+        if text[i] == "\\":
+            i += 2
+        elif text[i] == '"':
+            return i + 1
+        else:
             i += 1
+    raise Unlexable("unterminated string")
+
+
+def raw_string_end(text, i):
+    hashes = 0
+    while i < len(text) and text[i] == "#":
+        hashes, i = hashes + 1, i + 1
+    if i >= len(text) or text[i] != '"':
+        raise Unlexable("malformed raw string")
+    end = text.find('"' + "#" * hashes, i + 1)
+    if end < 0:
+        raise Unlexable("unterminated raw string")
+    return end + 1 + hashes
+
+
+def char_end(text, i):
+    if text[i] == "\\":
+        end = text.find("'", i + 2)
+    else:
+        end = i + 1 if i + 1 < len(text) and text[i + 1] == "'" else -1
+    if end < 0:
+        raise Unlexable("unterminated character literal")
+    return end + 1
+
+
+def lex(text):
+    tokens, i, n = [], 0, len(text)
+    while i < n:
+        c = text[i]
+        if c.isspace():
+            i += 1
+        elif text.startswith("//", i):
+            end = text.find("\n", i)
+            i = n if end < 0 else end
+        elif text.startswith("/*", i):
+            depth, i = 1, i + 2
+            while depth:
+                if i >= n:
+                    raise Unlexable("unterminated block comment")
+                if text.startswith("/*", i):
+                    depth, i = depth + 1, i + 2
+                elif text.startswith("*/", i):
+                    depth, i = depth - 1, i + 2
+                else:
+                    i += 1
+        elif c == '"':
+            i = string_end(text, i + 1)
+        elif c == "'":
+            if i + 1 < n and (text[i + 1] == "\\" or (i + 2 < n and text[i + 2] == "'")):
+                i = char_end(text, i + 1)
+            else:
+                i += 1
+                if text.startswith("r#", i):
+                    i += 2
+                while i < n and ident_char(text[i]):
+                    i += 1
+        elif c.isdigit():
+            while i < n and ident_char(text[i]):
+                i += 1
+            if text.startswith(".", i) and i + 1 < n and text[i + 1].isdigit():
+                i += 1
+                while i < n and ident_char(text[i]):
+                    i += 1
+        elif ident_char(c):
+            j = i
+            while j < n and ident_char(text[j]):
+                j += 1
+            word, after = text[i:j], text[j : j + 1]
+            if word == "r" and after == "#" and j + 1 < n and ident_char(text[j + 1]):
+                k = j + 1
+                while k < n and ident_char(text[k]):
+                    k += 1
+                tokens.append(text[j + 1 : k])
+                i = k
+            elif word in ("r", "br", "cr") and after in ('"', "#"):
+                i = raw_string_end(text, j)
+            elif word in ("b", "c") and after == '"':
+                i = string_end(text, j + 1)
+            elif word == "b" and after == "'":
+                i = char_end(text, j + 1)
+            else:
+                tokens.append(word)
+                i = j
+        else:
+            tokens.append(c)
+            i += 1
+    return tokens
+
+
+def group_end(tokens, start):
+    pairs = {"(": ")", "[": "]", "{": "}"}
+    stack = []
+    for i in range(start, len(tokens)):
+        if tokens[i] in pairs:
+            stack.append(pairs[tokens[i]])
+        elif stack and tokens[i] == stack[-1]:
+            stack.pop()
+            if not stack:
+                return i
+    return len(tokens) - 1
+
+
+def attributes(tokens):
+    for i, token in enumerate(tokens):
+        if token != "#":
             continue
-        start, depth, k = i, 0, i
-        while k < len(text):
-            if (past := skip_literal(text, k)) != k:
-                k = past
-                continue
-            depth += {"[": 1, "]": -1}.get(text[k], 0)
-            k += 1
-            if text[k - 1] == "]" and depth == 0:
-                break
-        yield text[start:k]
-        i = k
+        j = i + 2 if tokens[i + 1 : i + 2] == ["!"] else i + 1
+        if tokens[j : j + 1] == ["["]:
+            yield tokens[j : group_end(tokens, j) + 1]
 
 
-def lint_allows(text):
-    """Attributes that allow, expect or warn a lint naming unsafe, clippy or warnings."""
+def macro_groups(tokens):
+    for i, token in enumerate(tokens):
+        if tokens[i + 1 : i + 2] != ["!"] or not ident_char(token[0]):
+            continue
+        start = i + 3 if token == "macro_rules" else i + 2
+        if tokens[start : start + 1] and tokens[start] in ("(", "[", "{"):
+            yield token, tokens[start : group_end(tokens, start) + 1]
+
+
+def weakens(token, lint_groups):
+    return "unsafe" in token or token in ("clippy", "warnings") or token in lint_groups
+
+
+def weakening_levels(attribute, lint_groups):
     count = 0
-    for attribute in attributes(text):
-        for call in ALLOW_CALL.finditer(attribute):
-            depth, k = 1, call.end()
-            while k < len(attribute) and depth:
-                depth += {"(": 1, ")": -1}.get(attribute[k], 0)
-                k += 1
-            if WEAKENS.search(attribute[call.end():k]):
-                count += 1
+    for k, token in enumerate(attribute):
+        if token in ("allow", "expect", "warn") and attribute[k + 1 : k + 2] == ["("]:
+            group = attribute[k + 1 : group_end(attribute, k + 1) + 1]
+            count += any(weakens(t, lint_groups) for t in group)
     return count
 
 
+def raw_lint_allows(raw, lint_groups):
+    names = re.compile(rb"\w+")
+    return sum(1 for g in groups(LINT_LEVEL, raw) if any(weakens(w.decode(), lint_groups) for w in names.findall(g)))
+
+
+def lint_allows(text, lint_groups=frozenset()):
+    try:
+        tokens = lex(text)
+    except Unlexable:
+        return raw_lint_allows(text.encode(), lint_groups)
+    return sum(weakening_levels(a, lint_groups) for a in attributes(tokens))
+
+
 def unsafe_words(text):
-    return len(UNSAFE_WORD.findall(text))
+    return len(UNSAFE_WORD.findall(text.encode()))
+
+
+def measure(found, path, raw, tokens, lint_groups):
+    if n := len(UNSAFE_WORD.findall(raw)):
+        found.add(path, "unsafe", f"{path}: {n} unsafe", weight=n)
+    if tokens is None:
+        allows = raw_lint_allows(raw, lint_groups)
+    else:
+        allows = sum(weakening_levels(a, lint_groups) for a in attributes(tokens))
+    if allows:
+        found.add(path, "lint-allow", f"{path}: {allows} allow, expect or warn naming unsafe, clippy, warnings or a group holding a denied lint", weight=allows)
+
+
+def scan_rust(found, path, raw):
+    if any(CFG_CLIPPY.search(g) for g in groups(CFG, raw)):
+        found.add(path, "cfg-clippy", f"{path}: a cfg on clippy hides code from the lints")
+    if INCLUDE.search(raw):
+        found.add(path, "include-macro", f"{path}: include! pulls in code from outside the module tree")
+    if PATH_ATTRIBUTE.search(raw) or any(PATH_KEY.search(g) for g in groups(CFG_ATTR, raw)):
+        found.add(path, "path-attribute", f"{path}: #[path] loads a module from an arbitrary file")
+    try:
+        tokens = lex(raw.decode("utf-8"))
+    except (UnicodeDecodeError, Unlexable) as e:
+        found.add(path, "unlexable", f"{path}: the gate cannot lex this file ({e})")
+        return None
+    for i, token in enumerate(tokens):
+        if token == "clippy" and tokens[i + 1 : i + 3] != [":", ":"]:
+            found.add(path, "cfg-clippy", f"{path}: clippy used as a cfg name")
+        if token == "include":
+            found.add(path, "include-macro", f"{path}: include names the include! macro")
+    for attribute in attributes(tokens):
+        if any(t == "path" and attribute[k + 1 : k + 2] == ["="] for k, t in enumerate(attribute)):
+            found.add(path, "path-attribute", f"{path}: #[path] loads a module from an arbitrary file")
+        if "$" in attribute:
+            found.add(path, "macro-attribute", f"{path}: an attribute built from a macro argument hides its lint level")
+    for name, group in macro_groups(tokens):
+        if "unsafe" in group:
+            found.add(path, "unsafe-in-macro", f"{path}: unsafe inside {name}! covers every expansion with one count")
+    return tokens
 
 
 def lint_level(setting):
     return setting.get("level") if isinstance(setting, dict) else setting
+
+
+def lint_groups(help_text, denied):
+    held, reading, parsed = set(), False, 0
+    for line in help_text.splitlines():
+        if line.startswith("Lint groups provided by rustc"):
+            reading = True
+        elif reading and line.strip() and not line.startswith(" "):
+            break
+        elif reading and line.strip():
+            name, _, members = line.strip().partition(" ")
+            parsed += 1
+            if {m.strip().replace("-", "_") for m in members.split(",")} & denied:
+                held.add(name.replace("-", "_"))
+    if not reading or not parsed:
+        die("rustc -W help lists no lint groups this gate can read")
+    return held
 
 
 def check_workspace(found, lints):
@@ -195,44 +407,160 @@ def check_clippy_toml(found, crate):
             found.add(path, "clippy-bans", f"{path}: {key} no longer bans {missing}")
 
 
-def check_crate(found, crate):
-    for extra in ("build.rs", ".cargo"):
-        if os.path.exists(f"{crate}/{extra}"):
-            found.add(f"{crate}/{extra}", "no-build", f"{crate}/{extra}: gated crates have no build script and no .cargo")
-    if "build" in load_toml(f"{crate}/Cargo.toml").get("package", {}):
-        found.add(f"{crate}/Cargo.toml", "no-build", f"{crate}/Cargo.toml: package.build is not allowed")
-    check_clippy_toml(found, crate)
-    texts = {path: open(path, encoding="utf-8").read() for path in rust_files(crate)}
-    library_unsafe = any(unsafe_words(t) for p, t in texts.items() if p.startswith(f"{crate}/src/") and "/src/bin/" not in p)
-    for root in crate_roots(crate):
-        first = texts[root].split("\n", 1)[0].strip()
-        fenced = library_unsafe if root.endswith("src/lib.rs") else unsafe_words(texts[root]) > 0
-        allowed = {ROOT_LINES["forbid"], ROOT_LINES["deny"]} if fenced else {ROOT_LINES["forbid"]}
-        if first not in allowed:
-            want = " or ".join(sorted(allowed))
-            found.add(root, "root-attribute", f"{root}: line 1 must be {want}, not {first!r}")
-    for path, text in texts.items():
-        if n := unsafe_words(text):
-            found.add(path, "unsafe", f"{path}: {n} unsafe", weight=n)
-        if n := lint_allows(text):
-            found.add(path, "lint-allow", f"{path}: {n} allow, expect or warn naming unsafe, clippy or warnings", weight=n)
+def check_manifest(found, crate, manifest):
+    path = f"{crate}/Cargo.toml"
+    if manifest.get("lints") != {"workspace": True}:
+        found.add(path, "crate-lints", f"{path}: [lints] must be exactly workspace = true")
+    if "build" in manifest.get("package", {}):
+        found.add(path, "build-script", f"{path}: package.build is not allowed")
+
+
+def check_ci_list(found, workflow_text, names):
+    match = WORKFLOW_GATED.search(workflow_text)
+    listed = sorted(re.findall(r"-p\s+(\S+)", match.group(1))) if match else []
+    if listed != sorted(names):
+        found.add(WORKFLOW, "gated-list", f"{WORKFLOW}: GATED builds {listed}, but the fence holds {sorted(names)}")
+
+
+def check_config_files(found, files):
+    for path in files:
+        parts = path.split("/")
+        if ".cargo" in parts[:-1]:
+            holder = "/".join(parts[: parts.index(".cargo")])
+        elif parts[-1] in LINT_CONFIG_NAMES:
+            holder = "/".join(parts[:-1])
+        else:
+            continue
+        if governs_gated(holder):
+            found.add(path, "lint-config-file", f"{path}: it can change the lints or toolchain a gated crate is built with")
+
+
+def check_targets(found, meta, files, here):
+    packages = {p["id"]: p for p in meta["packages"]}
+
+    def crate_of(package):
+        return os.path.relpath(os.path.dirname(package["manifest_path"]), here)
+
+    gated = {pid for pid, p in packages.items() if p["source"] is None and crate_of(p) in GATED}
+    for crate in sorted(set(GATED) - {crate_of(packages[pid]) for pid in gated}):
+        found.add(crate, "gated-crates", f"{crate}: named in GATED but not a package cargo metadata reports")
+    members = set(meta["workspace_members"])
+    roots, bins = [], []
+    for pid in sorted(gated):
+        package = packages[pid]
+        crate = crate_of(package)
+        if pid not in members:
+            found.add(f"{crate}/Cargo.toml", "gated-crates", f"{crate}: not a workspace member")
+        for target in package["targets"]:
+            source = os.path.relpath(target["src_path"], here)
+            kinds = set(target["kind"])
+            if "custom-build" in kinds:
+                found.add(source, "build-script", f"{source}: build scripts generate code the fence cannot see")
+                continue
+            if "proc-macro" in kinds:
+                found.add(source, "proc-macro", f"{source}: proc macros generate code the fence cannot see")
+            if not source.startswith(crate + "/") or source not in files:
+                found.add(source, "target-outside-crate", f"{source}: every target must be a listed file inside {crate}")
+                continue
+            roots.append(source)
+            if "bin" in kinds:
+                bins.append(source)
+    nodes = {n["id"]: n for n in (meta.get("resolve") or {}).get("nodes", [])}
+    if not nodes:
+        found.add("Cargo.toml", "path-dependency", "Cargo.toml: cargo metadata gave no resolve graph to follow")
+    seen, todo = set(), sorted(gated)
+    while todo:
+        pid = todo.pop()
+        if pid in seen:
+            continue
+        seen.add(pid)
+        for dep in nodes.get(pid, {}).get("deps", []):
+            other = packages[dep["pkg"]]
+            if other["source"] is not None:
+                continue
+            if dep["pkg"] not in gated:
+                manifest = os.path.relpath(other["manifest_path"], here)
+                found.add(manifest, "path-dependency", f"{manifest}: a gated crate takes it by path, so it is code the fence never reads")
+            todo.append(dep["pkg"])
+    return roots, bins
+
+
+def subtree(root):
+    if os.path.basename(root) in ("lib.rs", "main.rs", "mod.rs"):
+        return os.path.dirname(root) + "/"
+    return root[: -len(".rs")] + "/"
+
+
+def check_roots(found, roots, first_lines, tokens, unsafe):
+    for root in roots:
+        if root not in tokens:
+            continue
+        tree = subtree(root)
+        fenced = unsafe[root] > 0 or any(unsafe[p] > 0 for p in unsafe if p.startswith(tree))
+        allowed = {"forbid", "deny"} if fenced else {"forbid"}
+        level = tokens[root][3] if len(tokens[root]) > 3 else None
+        parsed = tokens[root][:8] == ["#", "!", "[", level, "(", "unsafe_code", ")", "]"]
+        if not (parsed and level in allowed and first_lines.get(root) == ROOT_LINES[level]):
+            want = " or ".join(ROOT_LINES[a] for a in sorted(allowed, reverse=True))
+            found.add(root, "root-attribute", f"{root}: line 1 must be {want}")
+
+
+def check_mains(found, bins, tokens):
+    for root in bins:
+        body = tokens.get(root, [])
+        starts = [body.index("{", i) + 1 for i in range(len(body) - 1) if body[i : i + 2] == ["fn", "main"] and "{" in body[i:]]
+        if not starts or any(body[s : s + len(PANIC_HOOK)] != PANIC_HOOK for s in starts):
+            found.add(root, "panic-hook", f"{root}: every fn main begins with panic_exit::exit_on_panic();")
 
 
 def gate_fence(found, _args):
+    files = listed_files()
+    if not files:
+        die("git lists no files; run the gates from a checkout")
     lints = load_toml("Cargo.toml")["workspace"].get("lints", {})
     check_workspace(found, lints)
-    crates = gated_crates()
-    if not crates:
-        found.add("Cargo.toml", "gated-crates", "Cargo.toml: no member sets [lints] workspace = true")
-    for crate in crates:
-        check_crate(found, crate)
-    print(f"fence: {', '.join(crates)}")
+    check_config_files(found, files)
+    names = []
+    for crate in GATED:
+        if not os.path.exists(f"{crate}/Cargo.toml"):
+            found.add(crate, "gated-crates", f"{crate}: named in GATED but has no Cargo.toml")
+            continue
+        manifest = load_toml(f"{crate}/Cargo.toml")
+        names.append(manifest.get("package", {}).get("name"))
+        check_manifest(found, crate, manifest)
+        check_clippy_toml(found, crate)
+    try:
+        workflow = read_bytes(WORKFLOW).decode()
+    except OSError:
+        workflow = ""
+    check_ci_list(found, workflow, names)
+    denied = {name for name, setting in lints.get("rust", {}).items() if lint_level(setting) in ("deny", "forbid")}
+    held = lint_groups(neutral_run(["rustc", "-W", "help"]), denied)
+    tokens, unsafe, first_lines = {}, collections.Counter(), {}
+    for path in files:
+        if not in_gated(path):
+            continue
+        if os.path.islink(path):
+            found.add(path, "symlink", f"{path}: a symlink can point the build outside the fence")
+            continue
+        if os.path.basename(path) == "build.rs":
+            found.add(path, "build-script", f"{path}: build scripts generate code the fence cannot see")
+        raw = read_bytes(path)
+        lexed = scan_rust(found, path, raw) if path.endswith(".rs") else None
+        if lexed is not None:
+            tokens[path] = lexed
+            first_lines[path] = raw.split(b"\n", 1)[0].decode("utf-8").rstrip("\r")
+        measure(found, path, raw, lexed, held)
+        unsafe[path] = len(UNSAFE_WORD.findall(raw))
+    roots, bins = check_targets(found, metadata(), set(files), os.getcwd())
+    check_roots(found, roots, first_lines, tokens, unsafe)
+    check_mains(found, bins, tokens)
+    print(f"fence: {', '.join(GATED)}")
 
 
-def gate_canary(found, _args):
-    result = subprocess.run(CANARY_CMD, capture_output=True, text=True)
-    seen = set()
-    for line in result.stdout.splitlines():
+def canary_rejections(stdout):
+    codes, bans = set(), set()
+    for line in stdout.splitlines():
         try:
             message = json.loads(line)
         except ValueError:
@@ -240,12 +568,27 @@ def gate_canary(found, _args):
         diagnostic = message.get("message") or {}
         code = (diagnostic.get("code") or {}).get("code")
         if message.get("reason") == "compiler-message" and diagnostic.get("level") == "error" and code:
-            seen.add(code)
-    if result.returncode == 0:
-        found.add(CANARY, "canary", "the canary built cleanly, so the lint configuration no longer rejects it")
-    for code in CANARY_CODES:
-        if code not in seen:
-            found.add(CANARY, "canary", f"clippy no longer rejects the canary's {code}: {result.stderr.strip()[-400:]}")
+            codes.add(code)
+            if ban := BAN_MESSAGE.search(diagnostic.get("message") or ""):
+                bans.add((BAN_KINDS[ban.group(1)], ban.group(2)))
+    return codes, bans
+
+
+def canary_problems(returncode, codes, bans):
+    problems = []
+    if returncode == 0:
+        problems.append("the canary built cleanly, so the lint configuration no longer rejects it")
+    problems += [f"clippy no longer rejects the canary's {code}" for code in CANARY_CODES if code not in codes]
+    problems += [f"clippy no longer rejects the canary's use of {path} ({key})"
+                 for key, paths in CLIPPY_BANS.items() for path in paths if (key, path) not in bans]
+    return problems
+
+
+def gate_canary(found, _args):
+    result = subprocess.run(CANARY_CMD, capture_output=True, text=True)
+    codes, bans = canary_rejections(result.stdout)
+    for problem in canary_problems(result.returncode, codes, bans):
+        found.add(CANARY, "canary", f"{problem}: {result.stderr.strip()[-400:]}")
 
 
 def advisory_problems(config, today):
