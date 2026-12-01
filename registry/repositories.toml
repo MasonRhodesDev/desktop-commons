@@ -25,7 +25,7 @@ github = "MasonRhodesDev/dotfiles"
 visibility = "public"
 lifecycle = "active"
 role = "personal-overlay"
-responsibilities = ["machine-specific configuration", "personal package selection", "chezmoi deployment"]
+responsibilities = ["machine-specific configuration", "personal package selection", "home-manager flake deployment"]
 depends_on = ["hypr-de", "hyprstate", "linux-multi-theme-toggle"]
 
 [[repository]]

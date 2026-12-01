@@ -150,7 +150,7 @@ message = "The predecessor that mutates /etc/greetd must be archived after owner
 id = "dotfiles-do-not-activate-legacy-greetd-owner"
 kind = "file_not_contains"
 repository = "dotfiles"
-path = "dot_gitconfig.tmpl"
+path = "solutions/dev/vcs/git.nix"
 pattern = "/opt/greetd-config"
 barriers = ["BAR-001", "BAR-013"]
 concerns = ["greetd-config-ownership"]
@@ -333,9 +333,10 @@ expires = "2026-10-01"
 
 [[assertion]]
 id = "dotfiles-do-not-shadow-packaged-steam-cleanup"
-kind = "path_absent"
+kind = "file_not_contains"
 repository = "dotfiles"
-path = "dot_config/systemd/user/steam-clean-shutdown.service"
+path = "solutions/gaming/steam/default.nix"
+pattern = "systemd\\.user\\.services\\.\"?steam-clean-shutdown|\"systemd/user/steam-clean-shutdown\\.service\""
 barriers = ["BAR-001", "BAR-009", "BAR-013"]
 concerns = ["package-user-overlay-shadowing"]
 severity = "error"
@@ -343,9 +344,10 @@ message = "Personal units must not shadow package-owned Steam cleanup."
 
 [[assertion]]
 id = "dotfiles-secret-import-helper-exists"
-kind = "path_exists"
+kind = "file_contains"
 repository = "dotfiles"
-path = "dot_local/bin/executable_list-session-env"
+path = "solutions/shell/core/bash/profile"
+pattern = "command -v list-session-env"
 barriers = ["BAR-018", "BAR-025"]
 concerns = ["secrets-keyring"]
 severity = "error"
