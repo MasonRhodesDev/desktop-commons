@@ -88,22 +88,22 @@ A surface is the narrow contract at a repository boundary. Shared implementation
 | lock-pam-policy-v1 | vigil | external:operator, vigil | vigil | PAM service policy | PAM stack | provisional |
 | logind-inhibitor-identity-v1 | hyprstate | hyprstate, logind-idle-control, wayland-voice-dictation | hyprstate | systemd-logind inhibitor rows | 1 | provisional |
 | logind-locked-hint-v1 | vigil | vigil | hyprstate, logind-idle-control | systemd-logind session LockedHint and lock/unlock signals | logind API | provisional |
-| logind-session-v0 | logind-session | logind-session | logind-idle-control, wayland-voice-dictation, hyprstate | Rust library API | 0.1 | provisional |
+| logind-session-v0 | logind-session | logind-session | logind-idle-control, hyprstate, rust-platform-kit | Rust library API | 0.3 | provisional |
 | mason-pacman-repository-v1 | arch-repo | arch-repo | hypr-de, dotfiles, greetd-game-mode, deck-tenant | pacman repository database over GitHub Pages | packages.toml schema 1 plus pacman repository metadata | stable |
-| monitor-profile-v0 | monitor-profiles | monitor-profiles, hyprstate, dials | hyprstate, dials, vigil | TOML files | unversioned | provisional |
+| monitor-profile-v0 | monitor-profiles | monitor-profiles, hyprstate, dials | hyprstate, dials, vigil, linux-multi-theme-toggle | TOML files | unversioned | provisional |
 | notification-replace-tag-v1 | hyprstate | hyprstate | external:notification-daemon, hyprnotice | freedesktop notification hint | 1 | stable |
 | panic-exit-v0 | desktop-commons | desktop-commons |  | Rust crate by git at a full commit SHA: exit_on_panic() via crates/panic-exit | 0.1.0 | provisional |
 | precompositor-gpu-selection-v1 | hyprstate | hyprstate | hypr-de | pre-session CLI output and runtime intent file | 1 | stable |
-| release-package-v1 | packaging-workflows | hyprstate, dials, hypr-de, hypr-de-extras, linux-multi-theme-toggle, logind-idle-control, sni-watcher, waybar-workspace-buttons, wayland-voice-dictation, vigil, greetd-game-mode, couchcord, deck-tenant | arch-repo | Git tag, GitHub Release, Arch package, and source RPM | repository package version | stable |
+| release-package-v1 | packaging-workflows | hyprstate, dials, hypr-de, hypr-de-extras, linux-multi-theme-toggle, logind-idle-control, sni-watcher, waybar-workspace-buttons, wayland-voice-dictation, vigil, greetd-game-mode, couchcord, deck-tenant, bt-stale-bond-guard | arch-repo | Git tag, GitHub Release, Arch package, and source RPM | repository package version | stable |
 | schema-tui-schema-v1 | schema-tui | linux-multi-theme-toggle, wayland-voice-dictation | schema-tui | JSON Schema and TOML | consumer schema says 1.0; library does not enforce it | provisional |
 | screencast-consent-scope-v1 | hypr-de | external:xdg-desktop-portal, external:xdg-desktop-portal-hyprland | hypr-de | xdph custom_picker_binary stdout protocol, plus portal frontend session object paths on the session bus | xdph [SELECTION] protocol; portal session path layout unversioned | provisional |
 | secure-suspend-v0 | hyprstate | vigil, hyprstate, hypr-de | external:systemd-logind | lock request or idle-suspend request file, LockedHint readiness, then logind suspend | unversioned | provisional |
 | settings-entry-v1 | dials | dials, linux-multi-theme-toggle | dials | XDG desktop entries | 1 | provisional |
 | singleton-guard-v1 | desktop-commons | desktop-commons | vigil, hypr-de | flock(2) on $XDG_RUNTIME_DIR/<name>.lock via crates/singleton-guard | 0.1.0 | provisional |
-| slint-idle-runtime-v0 | slint-idle-runtime | slint-idle-runtime | vigil, wayland-voice-dictation | Rust library API | 0.1 | provisional |
+| slint-idle-runtime-v0 | slint-idle-runtime | slint-idle-runtime | vigil, wayland-voice-dictation | Rust library API | 0.2 | provisional |
 | slint-kit-api-0.2 | slint-kit | slint-kit | dials, vigil | Rust API, Slint imports, semantic properties, and controls | 0.2 commit-pinned API | provisional |
 | sni-waybar-ordering-v1 | sni-watcher | sni-watcher | hypr-de | systemd user-unit ordering and D-Bus ownership | 1 | stable |
-| span-lines-v0 | desktop-commons | desktop-commons |  | stderr text records collected by journald, via crates/span-lines | 0.1.0 | provisional |
+| span-lines-v0 | desktop-commons | desktop-commons | hyprstate, vigil | stderr text records collected by journald, via crates/span-lines | 0.1.0 | provisional |
 | status-notifier-v1 | sni-watcher | sni-watcher | logind-idle-control, wayland-voice-dictation, agent-pet, hypr-de | StatusNotifier D-Bus protocol | freedesktop/KDE SNI | stable |
 | steam-launch-options-v1 | hypr-de | hypr-de | external:steam | LaunchOptions value in Steam's localconfig.vdf, executed by Steam as ENV=v wrapper %command% | VDF LaunchOptions | provisional |
 | vigil-banner-v1 | vigil | greetd-game-mode | vigil | greeter banner/countdown state | 1 | provisional |
@@ -111,7 +111,7 @@ A surface is the narrow contract at a repository boundary. Shared implementation
 | vigil-log-v0 | desktop-commons | desktop-commons |  | Rust crate by git at a full commit SHA: say!, emit, say_foreground! and out! via crates/vigil-log | 0.1.0 | provisional |
 | voice-dictation-dbus-v1 | wayland-voice-dictation | wayland-voice-dictation | hypr-de | session D-Bus, CLI, and live Unix stream | 1 | legacy |
 | waybar-cffi-v2 | waybar-workspace-buttons | waybar-workspace-buttons | external:waybar, external:hyprland | Waybar CFFI module and Hyprland plugin ABI | wbcffi 2 plus exact Hyprland build hash | provisional |
-| xdg-paths-v0 | xdg-paths | xdg-paths | hyprstate, dials, logind-idle-control, vigil, linux-multi-theme-toggle, wayland-voice-dictation | Rust library API | 0.1 | provisional |
+| xdg-paths-v0 | xdg-paths | xdg-paths | hyprstate, dials, logind-idle-control, vigil, linux-multi-theme-toggle, wayland-voice-dictation, hypr-ipc, desktop-commons | Rust library API | 0.2 | provisional |
 
 ## agent-pet-event-v1
 
