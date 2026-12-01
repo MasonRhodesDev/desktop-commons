@@ -44,7 +44,14 @@ enum Stderr {
 struct Exit {
     signal: Option<i32>,
     code: Option<i32>,
+    stdout: String,
     stderr: String,
+}
+
+impl Exit {
+    fn hook_ended_the_test(&self) -> bool {
+        self.stdout.contains("running 1 test") && !self.stdout.contains("test result:")
+    }
 }
 
 fn spawn(test: &str, stdin: Stdio, stdout: Stdio, stderr: Stdio) -> Child {
@@ -95,8 +102,11 @@ fn run(test: &str, stderr: Stderr) -> Exit {
             writer.into()
         }
     };
-    let status = wait(spawn(test, Stdio::null(), Stdio::null(), target));
+    let (mut stdout_reader, stdout_writer) = std::io::pipe().unwrap();
+    let status = wait(spawn(test, Stdio::null(), stdout_writer.into(), target));
     drop(unread);
+    let mut stdout = String::new();
+    stdout_reader.read_to_string(&mut stdout).unwrap();
     let mut stderr = String::new();
     if let Some(mut reader) = captured {
         reader.read_to_string(&mut stderr).unwrap();
@@ -104,6 +114,7 @@ fn run(test: &str, stderr: Stderr) -> Exit {
     Exit {
         signal: status.signal(),
         code: status.code(),
+        stdout,
         stderr,
     }
 }
@@ -123,6 +134,7 @@ fn a_worker_panic_exits_101_and_names_only_the_place() {
         "{}",
         exit.stderr
     );
+    assert!(exit.hook_ended_the_test(), "{}", exit.stdout);
     assert!(
         reported_place(&exit.stderr, WORKER_PANIC_LINE),
         "{}",
@@ -143,6 +155,7 @@ fn a_main_thread_panic_exits_101() {
         "{}",
         exit.stderr
     );
+    assert!(exit.hook_ended_the_test(), "{}", exit.stdout);
     assert!(
         reported_place(&exit.stderr, MAIN_PANIC_LINE),
         "{}",
