@@ -13,6 +13,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = ROOT / "registry"
+MATURITY_IS_DEBT = {
+    "stable": False,
+    "external": False,
+    "provisional": True,
+    "legacy": True,
+}
 
 
 def load(name: str) -> dict:
@@ -146,6 +152,10 @@ def validate() -> tuple[list[str], list[str], dict[str, list[dict]]]:
             warnings.append(f"surface {surface['id']} has no usable version")
         if not surface["failure"].strip():
             errors.append(f"surface {surface['id']} has no failure behavior")
+        if surface["maturity"] not in MATURITY_IS_DEBT:
+            errors.append(
+                f"surface {surface['id']} has unknown maturity: {surface['maturity']}"
+            )
 
     owner_required = {"owned", "hybrid", "planned", "legacy"}
     for concern in concerns:
@@ -385,7 +395,7 @@ def render_surfaces(data: dict[str, list[dict]]) -> str:
     debt = [
         surface
         for surface in surfaces
-        if surface["maturity"] in {"provisional", "legacy"}
+        if MATURITY_IS_DEBT.get(surface["maturity"], True)
     ]
     lines = [
         "# Cross-repository surfaces",
