@@ -11,8 +11,6 @@ members = [
     "crates/panic-exit",
 ]
 
-# Only crates that set `[lints] workspace = true` take these: vigil-log and
-# panic-exit. scripts/rust_gates.py holds every such crate to the fence.
 [workspace.lints.rust]
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "forbid"
