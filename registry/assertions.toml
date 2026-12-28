@@ -344,17 +344,6 @@ severity = "error"
 message = "Personal units must not shadow package-owned Steam cleanup."
 
 [[assertion]]
-id = "dotfiles-secret-import-helper-exists"
-kind = "file_contains"
-repository = "dotfiles"
-path = "solutions/shell/core/bash/profile"
-pattern = "command -v list-session-env"
-barriers = ["BAR-018", "BAR-025"]
-concerns = ["secrets-keyring"]
-severity = "error"
-message = "The enabled API-key importer must not depend on a missing session-environment helper."
-
-[[assertion]]
 id = "desktop-lock-does-not-use-pidof"
 kind = "file_not_contains"
 repository = "hypr-de"

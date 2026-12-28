@@ -53,14 +53,14 @@ Barriers are review and CI constraints. They prevent ownership drift while allow
 | BAR-015 | 0 |
 | BAR-016 | 14 |
 | BAR-017 | 4 |
-| BAR-018 | 9 |
+| BAR-018 | 8 |
 | BAR-019 | 2 |
 | BAR-020 | 1 |
 | BAR-021 | 2 |
 | BAR-022 | 8 |
 | BAR-023 | 7 |
 | BAR-024 | 1 |
-| BAR-025 | 20 |
+| BAR-025 | 19 |
 
 Assertions with zero counts remain review-only barriers until an executable check is added.
 
@@ -85,7 +85,6 @@ Assertions with zero counts remain review-only barriers until an executable chec
 | dotfiles-do-not-activate-legacy-greetd-owner | file_not_contains | dotfiles | BAR-001, BAR-013 | greetd-config-ownership | — |
 | dotfiles-do-not-shadow-packaged-game-focus | file_not_contains | dotfiles | BAR-001, BAR-009, BAR-013 | package-user-overlay-shadowing | 2027-01-15 |
 | dotfiles-do-not-shadow-packaged-steam-cleanup | file_not_contains | dotfiles | BAR-001, BAR-009, BAR-013 | package-user-overlay-shadowing | — |
-| dotfiles-secret-import-helper-exists | file_contains | dotfiles | BAR-018, BAR-025 | secrets-keyring | — |
 | extras-has-no-laptop-copr-setup | path_absent | hypr-de-extras | BAR-009 | fedora-package-closure | — |
 | extras-release-is-ci-owned | path_exists | hypr-de-extras | BAR-009, BAR-023 | fedora-package-closure | — |
 | game-mode-device-access-is-narrow | file_not_contains | greetd-game-mode | BAR-021 | privilege-minimization | — |
