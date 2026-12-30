@@ -1,7 +1,3 @@
-# cargo-deny for the crates under the vigil-style gates (vigil-log and
-# panic-exit). CI runs it per crate with --manifest-path; the rest of the
-# workspace is not held to it yet.
-
 [graph]
 all-features = true
 
@@ -10,7 +6,12 @@ version = 2
 yanked = "deny"
 # Each ignore is { id = "RUSTSEC-...", reason = "expires YYYY-MM-DD: why" },
 # no more than 183 days out. scripts/rust_gates.py advisories checks the form.
-ignore = []
+ignore = [
+    { id = "RUSTSEC-2026-0192", reason = "expires 2027-02-19: ttf-parser, unmaintained and without a fixed version; pinned by slint 1.17's renderer tree" },
+    { id = "RUSTSEC-2026-0206", reason = "expires 2027-02-19: rustybuzz, unmaintained and without a fixed version; pinned by slint 1.17's renderer tree" },
+    { id = "RUSTSEC-2026-0441", reason = "expires 2027-02-19: pin-utils, unmaintained and without a fixed version; pulled in only by slint-macros 1.17.1 via spin_on" },
+    { id = "RUSTSEC-2026-0543", reason = "expires 2027-02-19: chrono, unmaintained and without a fixed version; pulled in only by i-slint-core 1.17.1" },
+]
 
 [licenses]
 version = 2
