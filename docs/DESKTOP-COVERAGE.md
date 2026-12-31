@@ -11,7 +11,7 @@
 | hybrid | 16 |
 | legacy | 1 |
 | non-goal | 1 |
-| owned | 37 |
+| owned | 38 |
 | planned | 1 |
 
 ## Gaps and high-risk boundaries
@@ -116,6 +116,7 @@
 | P2 | configuration-deployment | operations | hybrid | hypr-de | chezmoi | medium | hypr-DE owns system defaults while chezmoi owns personal overrides and machine variance. Upgrade path is covered by tests/qemu-fresh/run.sh upgrade (rolls back one release, autologins, upgrades under a live session); hypr-de ships a PostTransaction hook that reloads live Hyprland sessions so replacing a watched config file cannot latch a config-error banner. |
 | P2 | crash-reporting | operations | gap | — | — | medium | There is no common coredump triage, crash correlation, or opt-in reporting path. |
 | P1 | dependency-pinning | operations | gap | — | GitHub Actions, container registries, Git | high | Actions, reusable workflows, and CI container images are pinned to immutable SHAs or registry digests; some internal Git crate revisions remain untagged. |
+| P2 | diagnostic-log-records | operations | owned | desktop-commons | systemd-journald | medium | Decision: programs record state transitions as span-lines records (surface span-lines-v0) on stderr, and journald collects them. One format puts the transitions of different programs on one timeline, and it needs no exporter, collector or network code in the locker. The rule was written after a second program adopted the format, because the first adoption changed the record shape twice. An operator sets the detail with the SPAN_LINES environment variable: off, session (the default) or frames. The program reads it once, so set it before the start, for one command or in one systemd unit, and restart the unit. The value frames adds the DEBUG and TRACE records. Today vigil has such records (loop.iteration, frame.present) and hyprstate has none, so frames adds nothing in hyprstate. SPAN_LINES does not change the ordinary text log of either program. Assertions cover vigil and hyprstate, the two adopters. dials, logind-idle-control and wayland-voice-dictation do not write this format and are not covered. |
 | P2 | diagnostics | operations | hybrid | desktop-commons | systemctl, journalctl | medium | Several components have status/doctor commands, but there is no suite-level health command yet. |
 | P1 | fedora-package-closure | operations | owned | hypr-de | COPR, Fedora, third-party COPRs | high | COPR stays in parity with Arch: fedora Requires that are not in Fedora official repos exist on a COPR enabled by get-hypr-de.sh. Hyprland stack comes from nett00n/hyprland. matugen from heus-sueh/packages. Third-party remainder is overskride via hypr-de-extras. First-party COPR projects are created by the tag workflow. Do not copr-cli from a developer machine. |
 | P2 | package-build-release | operations | owned | packaging-workflows | GitHub Actions, COPR, GitHub Releases, GitHub Pages | medium | Reusable workflows gate package and security checks before release publication; arch-repo validates and atomically publishes the declared package set. Tag workflows submit COPR in the same run as the Arch asset. |

@@ -943,6 +943,18 @@ notes = "Several components have status/doctor commands, but there is no suite-l
 barriers = ["BAR-012", "BAR-014"]
 
 [[concern]]
+id = "diagnostic-log-records"
+area = "operations"
+status = "owned"
+priority = "P2"
+owner = "desktop-commons"
+internal = ["desktop-commons", "hyprstate", "vigil"]
+external = ["systemd-journald"]
+risk = "medium"
+notes = "Decision: programs record state transitions as span-lines records (surface span-lines-v0) on stderr, and journald collects them. One format puts the transitions of different programs on one timeline, and it needs no exporter, collector or network code in the locker. The rule was written after a second program adopted the format, because the first adoption changed the record shape twice. An operator sets the detail with the SPAN_LINES environment variable: off, session (the default) or frames. The program reads it once, so set it before the start, for one command or in one systemd unit, and restart the unit. The value frames adds the DEBUG and TRACE records. Today vigil has such records (loop.iteration, frame.present) and hyprstate has none, so frames adds nothing in hyprstate. SPAN_LINES does not change the ordinary text log of either program. Assertions cover vigil and hyprstate, the two adopters. dials, logind-idle-control and wayland-voice-dictation do not write this format and are not covered."
+barriers = ["BAR-005", "BAR-014", "BAR-017"]
+
+[[concern]]
 id = "suite-doctor"
 area = "operations"
 status = "planned"

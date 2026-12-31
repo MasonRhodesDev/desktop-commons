@@ -40,7 +40,7 @@ Barriers are review and CI constraints. They prevent ownership drift while allow
 | BAR-002 | 1 |
 | BAR-003 | 0 |
 | BAR-004 | 0 |
-| BAR-005 | 5 |
+| BAR-005 | 7 |
 | BAR-006 | 0 |
 | BAR-007 | 2 |
 | BAR-008 | 0 |
@@ -49,7 +49,7 @@ Barriers are review and CI constraints. They prevent ownership drift while allow
 | BAR-011 | 1 |
 | BAR-012 | 6 |
 | BAR-013 | 5 |
-| BAR-014 | 0 |
+| BAR-014 | 2 |
 | BAR-015 | 0 |
 | BAR-016 | 14 |
 | BAR-017 | 4 |
@@ -92,7 +92,9 @@ Assertions with zero counts remain review-only barriers until an executable chec
 | game-sandbox-has-no-user-bypass | file_not_contains | greetd-game-mode | BAR-017, BAR-021 | game-session-sandbox | — |
 | greetd-pam-rewrite-is-recoverable | file_contains | hypr-de | BAR-019 | operator-policy-preservation, authentication | — |
 | gui-does-not-own-telemetry-socket | file_not_contains | dials | BAR-002, BAR-010 | display-settings | — |
+| hyprstate-installs-span-lines | file_contains | hyprstate | BAR-005 | diagnostic-log-records | — |
 | hyprstate-never-blanks | file_not_contains | hyprstate | BAR-001, BAR-025 | idle-timeouts | — |
+| hyprstate-records-state-transitions | file_contains | hyprstate | BAR-014 | diagnostic-log-records | — |
 | hyprstate-rpm-rewrites-git-sources | file_contains | hyprstate | BAR-022, BAR-023 | fedora-package-closure | — |
 | idle-control-cli-requires-daemon-ack | file_not_contains | logind-idle-control | BAR-025 | manual-idle-inhibition | — |
 | idle-driver-is-not-path-resolved | file_not_contains | hypr-de | BAR-017 | package-user-overlay-shadowing, idle-timeouts | — |
@@ -126,5 +128,7 @@ Assertions with zero counts remain review-only barriers until an executable chec
 | slint-idle-runtime-pins-slint | file_contains | desktop-commons | BAR-005, BAR-007, BAR-025 | slint-idle-runtime | — |
 | steam-launch-options-are-allowlisted | file_contains | hypr-de | BAR-011 | alternate-game-session | — |
 | telemetry-has-version-envelope | file_contains | hyprstate | BAR-007, BAR-025 | runtime-path-resolution | — |
+| vigil-installs-span-lines | file_contains | vigil | BAR-005 | diagnostic-log-records | — |
 | vigil-preserves-lock-pam-policy | file_contains | vigil | BAR-019 | operator-policy-preservation | — |
+| vigil-records-flow-transitions | file_contains | vigil | BAR-014 | diagnostic-log-records | — |
 | workspace-zones-manpage | path_exists | waybar-workspace-buttons | BAR-005, BAR-012 | workspace-navigation | — |

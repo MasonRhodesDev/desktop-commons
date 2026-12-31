@@ -658,3 +658,47 @@ barriers = ["BAR-016", "BAR-025"]
 concerns = ["secure-lock-before-suspend"]
 severity = "error"
 message = "The packaged ladder enters at 180s: $lock_timeout defaults to 180 in the policy, and only a host override in the user's hypr-de/hypridle.conf may move it."
+
+[[assertion]]
+id = "vigil-installs-span-lines"
+kind = "file_contains"
+repository = "vigil"
+path = "crates/vigil-lock/src/main.rs"
+pattern = '(?m)^[ \t]*\.with\(\s*span_lines::tracing_layer::install\(\s*&\[\s*"vigil"'
+barriers = ["BAR-005"]
+concerns = ["diagnostic-log-records"]
+severity = "error"
+message = "vigil-lock must install the span-lines layer through install(), which reads SPAN_LINES; without it the locker writes no span-lines records and the operator has no switch."
+
+[[assertion]]
+id = "hyprstate-installs-span-lines"
+kind = "file_contains"
+repository = "hyprstate"
+path = "src/main.rs"
+pattern = '(?m)^[ \t]*\.with\(\s*span_lines::tracing_layer::install\(\s*&\[\s*"hyprstate\.trace"'
+barriers = ["BAR-005"]
+concerns = ["diagnostic-log-records"]
+severity = "error"
+message = "hyprstate must install the span-lines layer through install(), which reads SPAN_LINES; without it the daemon writes no span-lines records and the operator has no switch."
+
+[[assertion]]
+id = "vigil-records-flow-transitions"
+kind = "file_contains"
+repository = "vigil"
+path = "crates/vigil-wayland/src/lib.rs"
+pattern = '(?m)^[ \t]*tracing::event!\(\s*name:\s*"flow\.transition",\s*target:\s*"vigil",(?:\s*parent:\s*\w+,)?\s*tracing::Level::INFO,\s*from\b[^,]*,\s*to\b'
+barriers = ["BAR-014"]
+concerns = ["diagnostic-log-records"]
+severity = "error"
+message = "vigil must record each lock phase change as a flow.transition event with from and to at INFO, so the default detail shows it."
+
+[[assertion]]
+id = "hyprstate-records-state-transitions"
+kind = "file_contains"
+repository = "hyprstate"
+path = "src/daemon/dispatcher.rs"
+pattern = '(?m)^[ \t]*tracing::event!\(\s*name:\s*"state\.transition",\s*target:\s*"hyprstate\.trace",(?:\s*parent:\s*\w+,)?\s*tracing::Level::INFO,\s*from\b[^,]*,\s*to\b'
+barriers = ["BAR-014"]
+concerns = ["diagnostic-log-records"]
+severity = "error"
+message = "hyprstate must record each state change as a state.transition event with from and to at INFO, so the default detail shows it."
