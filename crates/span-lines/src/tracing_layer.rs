@@ -41,11 +41,32 @@ use std::sync::Mutex;
 
 use tracing_core::field::{Field, Visit};
 use tracing_core::span::{Attributes, Id, Record};
-use tracing_core::{Event, Level, Subscriber};
+use tracing_core::{Event, Level, Metadata, Subscriber};
 use tracing_subscriber::layer::Context;
-use tracing_subscriber::registry::LookupSpan;
+use tracing_subscriber::registry::{LookupSpan, Scope};
 
-use crate::{encode, AtExit, Detail};
+use crate::{encode, AtExit, Detail, Resolution};
+
+pub const SENSITIVE: &str = "span_lines.sensitive";
+
+fn is_marked(meta: &Metadata<'_>) -> bool {
+    meta.fields().field(SENSITIVE).is_some()
+}
+
+fn resolution_of<'a, S>(meta: &Metadata<'_>, scope: Option<Scope<'a, S>>) -> Resolution
+where
+    S: LookupSpan<'a>,
+{
+    let marked_in_scope = scope
+        .into_iter()
+        .flatten()
+        .any(|span| is_marked(span.metadata()));
+    if is_marked(meta) || marked_in_scope {
+        Resolution::Coarse
+    } else {
+        Resolution::Exact
+    }
+}
 
 /// Build a layer admitting only spans and events whose target starts with
 /// one of `target_prefixes`.
@@ -71,6 +92,7 @@ struct Open {
     start_us: u128,
     attrs: String,
     needs: Detail,
+    resolution: Resolution,
 }
 
 struct Inner {
@@ -163,14 +185,14 @@ impl SpanLinesLayer {
 
     fn write_span(&self, span: &Open, status: Option<&str>) {
         let mut line = format!(
-            "span={} trace={} id={} parent={} seq={} t_us={} dur_us={}{}",
+            "span={} trace={} id={} parent={} seq={} {}{}",
             encode(span.name),
             crate::process_trace().id(),
             span.id,
             span.parent.as_deref().unwrap_or("-"),
             crate::next_seq(),
-            span.start_us,
-            span.started.elapsed().as_micros(),
+            span.resolution
+                .interval(span.start_us, span.started.elapsed().as_micros()),
             span.attrs,
         );
         if let Some(status) = status {
@@ -202,6 +224,9 @@ struct Attrs(String);
 
 impl Visit for Attrs {
     fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        if field.name() == SENSITIVE {
+            return;
+        }
         // Field names are `&'static str` in the macros, matching the crate's
         // rule that a key is never runtime text; both are encoded anyway, so
         // a careless literal cannot split a record either.
@@ -214,6 +239,9 @@ impl Visit for Attrs {
     }
 
     fn record_str(&mut self, field: &Field, value: &str) {
+        if field.name() == SENSITIVE {
+            return;
+        }
         // Strings without the Debug quotes, which would otherwise be
         // percent-escaped into the value and read back with them attached.
         let _ = write!(self.0, " {}={}", encode(field.name()), encode(value));
@@ -255,6 +283,7 @@ where
             .flatten()
             .skip(1)
             .find_map(|span| self.id_of(span.id().into_u64()));
+        let resolution = resolution_of(meta, ctx.span_scope(id));
         let started = std::time::Instant::now();
         let open = Open {
             name: meta.name(),
@@ -264,6 +293,7 @@ where
             start_us: crate::micros_since_origin(started),
             attrs: fields.0,
             needs: Self::tier(meta.level()),
+            resolution,
         };
         if let Ok(mut live) = self.inner.open.lock() {
             live.push((id.into_u64(), open));
@@ -302,15 +332,16 @@ where
             .into_iter()
             .flatten()
             .find_map(|span| self.id_of(span.id().into_u64()));
+        let resolution = resolution_of(meta, ctx.event_scope(event));
         let mut fields = Attrs(String::new());
         event.record(&mut fields);
         crate::emit(&format!(
-            "event={} trace={} parent={} seq={} t_us={}{}",
+            "event={} trace={} parent={} seq={} {}{}",
             encode(event_name(meta.name())),
             crate::process_trace().id(),
             parent.as_deref().unwrap_or("-"),
             crate::next_seq(),
-            crate::micros_since_origin(std::time::Instant::now()),
+            resolution.point(crate::micros_since_origin(std::time::Instant::now())),
             fields.0,
         ));
     }
@@ -762,5 +793,280 @@ mod tests {
             crate::test_drain().is_empty(),
             "a span closed by exit must not be written again on drop"
         );
+    }
+
+    fn keys(line: &str) -> Vec<&str> {
+        line.split_whitespace()
+            .filter_map(|token| token.split_once('='))
+            .map(|(key, _)| key)
+            .collect()
+    }
+
+    fn named<'a>(written: &'a [String], name: &str) -> &'a str {
+        written
+            .iter()
+            .find(|line| {
+                line.split_whitespace()
+                    .next()
+                    .and_then(|token| token.split_once('='))
+                    .is_some_and(|(_, value)| value == name)
+            })
+            .unwrap_or_else(|| panic!("no {name} in {written:?}"))
+    }
+
+    fn assert_coarse(line: &str) {
+        let number = |key: &str| field(line, key).parse::<u128>().unwrap();
+        assert_eq!(number("grain_us"), 10_000_000, "{line}");
+        assert_eq!(number("t_us") % 10_000_000, 0, "{line}");
+        if line.starts_with("span=") {
+            let duration = number("dur_us");
+            assert!(
+                duration >= 10_000_000 && duration % 10_000_000 == 0,
+                "{line}"
+            );
+        }
+        assert!(!line.contains("span_lines"), "marker leaked: {line}");
+    }
+
+    #[test]
+    fn a_marked_span_is_coarse_whatever_the_marker_holds() {
+        let written = records(Detail::Session, || {
+            let _ = tracing::info_span!(target: "admitted", "auth.true", { SENSITIVE } = true);
+            let _ = tracing::info_span!(target: "admitted", "auth.false", { SENSITIVE } = false);
+            let _ = tracing::info_span!(target: "admitted", "auth.text", { SENSITIVE } = "no");
+            let empty = tracing::info_span!(target: "admitted", "auth.empty", { SENSITIVE } = tracing::field::Empty);
+            drop(empty);
+            let late = tracing::info_span!(target: "admitted", "auth.late", { SENSITIVE } = tracing::field::Empty);
+            late.record(SENSITIVE, true);
+            late.record(SENSITIVE, "text");
+        });
+        assert_eq!(written.len(), 5, "{written:?}");
+        for line in &written {
+            assert_coarse(line);
+        }
+    }
+
+    #[test]
+    fn both_apis_write_a_sensitive_span_with_the_same_keys() {
+        let via_layer = records(Detail::Session, || {
+            let _ = tracing::info_span!(
+                target: "admitted",
+                "auth.attempt",
+                { SENSITIVE } = true,
+                outcome = "denied"
+            );
+        });
+        drop(
+            crate::Trace::from_env()
+                .span("auth.attempt")
+                .sensitive()
+                .attr("outcome", "denied"),
+        );
+        let via_direct = crate::test_drain();
+        let expected = [
+            "span", "trace", "id", "parent", "seq", "t_us", "dur_us", "grain_us", "outcome",
+        ];
+        assert_eq!(keys(&via_layer[0]), expected);
+        assert_eq!(keys(&via_direct[0]), expected);
+    }
+
+    #[test]
+    fn everything_inside_a_marked_span_is_coarse() {
+        let written = records(Detail::Frames, || {
+            let auth =
+                tracing::info_span!(target: "admitted", "auth.attempt", { SENSITIVE } = true);
+            {
+                let _auth = auth.enter();
+                let _pam = tracing::info_span!(target: "admitted", "auth.pam").entered();
+                let _frame = tracing::debug_span!(target: "admitted", "frame.present").entered();
+                tracing::event!(
+                    name: "auth.result",
+                    target: "admitted",
+                    tracing::Level::INFO,
+                    outcome = "denied"
+                );
+            }
+            let _ = tracing::info_span!(target: "admitted", parent: &auth, "auth.explicit");
+            tracing::event!(
+                name: "auth.explicit_event",
+                target: "admitted",
+                parent: &auth,
+                tracing::Level::INFO,
+                outcome = "denied"
+            );
+        });
+        assert_eq!(written.len(), 6, "{written:?}");
+        for line in &written {
+            assert_coarse(line);
+        }
+        assert_eq!(
+            keys(named(&written, "auth.result")),
+            ["event", "trace", "parent", "seq", "t_us", "grain_us", "outcome"]
+        );
+    }
+
+    #[test]
+    fn a_marked_ancestor_this_layer_filtered_out_still_counts() {
+        crate::test_drain();
+        let subscriber = tracing_subscriber::registry()
+            .with(SpanLinesLayer::with_detail(&["admitted"], Detail::Session))
+            .with(tracing_subscriber::filter::LevelFilter::TRACE);
+        tracing::subscriber::with_default(subscriber, || {
+            let root = tracing::info_span!(target: "admitted", "lock.session").entered();
+            {
+                let quiet =
+                    tracing::debug_span!(target: "admitted", "auth.quiet", { SENSITIVE } = true);
+                assert!(!quiet.is_disabled(), "the registry must hold this span");
+                let _quiet = quiet.enter();
+                let _ = tracing::info_span!(target: "admitted", "under.level");
+                tracing::event!(name: "event.level", target: "admitted", tracing::Level::INFO, {});
+            }
+            {
+                let _foreign =
+                    tracing::info_span!(target: "pam", "auth.foreign", { SENSITIVE } = true)
+                        .entered();
+                let _ = tracing::info_span!(target: "admitted", "under.target");
+                tracing::event!(name: "event.target", target: "admitted", tracing::Level::INFO, {});
+            }
+            drop(root);
+        });
+        let written = crate::test_drain();
+        assert_eq!(written.len(), 5, "{written:?}");
+        for name in ["under.level", "event.level", "under.target", "event.target"] {
+            assert_coarse(named(&written, name));
+        }
+        let root = named(&written, "lock.session");
+        assert_eq!(
+            field(named(&written, "under.level"), "parent"),
+            field(root, "id")
+        );
+        assert!(!root.contains("grain_us"), "{root}");
+    }
+
+    #[test]
+    fn an_event_can_carry_the_marker_itself() {
+        let written = records(Detail::Session, || {
+            let _root = tracing::info_span!(target: "admitted", "lock.session").entered();
+            tracing::event!(
+                name: "auth.result",
+                target: "admitted",
+                tracing::Level::INFO,
+                { SENSITIVE } = true,
+                outcome = "denied"
+            );
+        });
+        let event = named(&written, "auth.result");
+        assert_coarse(event);
+        assert_eq!(
+            keys(event),
+            ["event", "trace", "parent", "seq", "t_us", "grain_us", "outcome"]
+        );
+        assert!(!named(&written, "lock.session").contains("grain_us"));
+    }
+
+    #[test]
+    fn ordinary_records_beside_a_marked_span_stay_exact() {
+        let written = records(Detail::Session, || {
+            let _root = tracing::info_span!(target: "admitted", "lock.session").entered();
+            let _ = tracing::info_span!(target: "admitted", "auth.attempt", { SENSITIVE } = true);
+            let _ = tracing::info_span!(target: "admitted", "flow.phase", phase = "PreLock");
+            tracing::event!(
+                name: "flow.transition",
+                target: "admitted",
+                tracing::Level::INFO,
+                to = "Locked"
+            );
+        });
+        assert_eq!(written.len(), 4, "{written:?}");
+        assert_coarse(named(&written, "auth.attempt"));
+        let span_keys = ["span", "trace", "id", "parent", "seq", "t_us", "dur_us"];
+        let root = named(&written, "lock.session");
+        assert_eq!(keys(root), span_keys);
+        assert!(
+            field(root, "dur_us").parse::<u128>().unwrap() < 10_000_000,
+            "{root}"
+        );
+        assert_eq!(
+            keys(named(&written, "flow.phase")),
+            [&span_keys[..], &["phase"]].concat()
+        );
+        assert_eq!(
+            keys(named(&written, "flow.transition")),
+            ["event", "trace", "parent", "seq", "t_us", "to"]
+        );
+    }
+
+    #[test]
+    fn a_marked_span_is_coarse_when_it_is_cut_short() {
+        crate::test_drain();
+        let layer = SpanLinesLayer::with_detail(&["admitted"], Detail::Session);
+        let subscriber = tracing_subscriber::registry().with(layer.clone());
+        tracing::subscriber::with_default(subscriber, || {
+            let _open = tracing::info_span!(target: "admitted", "auth.open", { SENSITIVE } = true)
+                .entered();
+            layer.close_open();
+            let panicked = std::panic::catch_unwind(|| {
+                let _span =
+                    tracing::info_span!(target: "admitted", "auth.unwound", { SENSITIVE } = true)
+                        .entered();
+                std::panic::panic_any("boom");
+            });
+            assert!(panicked.is_err(), "the test's own panic must have fired");
+        });
+        let written = crate::test_drain();
+        assert_eq!(written.len(), 2, "{written:?}");
+        for (name, status) in [("auth.open", "exit"), ("auth.unwound", "panic")] {
+            let line = named(&written, name);
+            assert_coarse(line);
+            assert_eq!(field(line, "status"), status, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_coarse_length_hides_a_value_behind_either_sigil() {
+        let attributes = |password: &str| -> Vec<String> {
+            let len = crate::CoarseLen::of(password);
+            let written = records(Detail::Session, || {
+                let span = tracing::info_span!(
+                    target: "admitted",
+                    "auth.attempt",
+                    shown = %len,
+                    debugged = ?len,
+                    late = tracing::field::Empty
+                );
+                span.record("late", tracing::field::debug(len));
+                tracing::event!(
+                    name: "auth.result",
+                    target: "admitted",
+                    parent: &span,
+                    tracing::Level::INFO,
+                    shown = %len,
+                    debugged = ?len
+                );
+            });
+            assert_eq!(written.len(), 2, "{written:?}");
+            written
+                .iter()
+                .map(|line| {
+                    line.split_whitespace()
+                        .filter(|token| {
+                            !["trace=", "id=", "parent=", "seq=", "t_us=", "dur_us="]
+                                .iter()
+                                .any(|key| token.starts_with(key))
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .collect()
+        };
+        for password in ["hunter2", "correct-horse-battery-staple"] {
+            assert_eq!(
+                attributes(password),
+                [
+                    "event=auth.result shown=1-63 debugged=1-63",
+                    "span=auth.attempt shown=1-63 debugged=1-63 late=1-63",
+                ]
+            );
+        }
     }
 }

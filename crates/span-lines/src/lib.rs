@@ -108,12 +108,14 @@
 //!
 //! The first consumer is the login screen, so two rules are not optional.
 //!
-//! **Nothing secret becomes an attribute.** There is no redaction here and
-//! no way to mark a value sensitive. journald is readable by the user and
-//! commonly by `adm`/`wheel`, and a locker has passwords, PAM prompts,
-//! usernames and monitor serials within one line of an `attr` call. Note
-//! that a duration is a disclosure too: a `dur_us` on an authentication
-//! span is a keystroke-timing side channel.
+//! **Nothing secret becomes an attribute.** journald is readable by the user
+//! and commonly by `adm`/`wheel`, so write a [`CoarseLen`] in place of a
+//! password, PAM prompt, username or monitor serial. An exact `dur_us` is a
+//! keystroke-timing side channel, so mark the span with [`Span::sensitive`]
+//! or `tracing_layer::SENSITIVE`. A marked span that the level filter
+//! disables protects nothing inside it. journald still stamps the end of a
+//! span and every event exactly, so a record written when the sensitive work
+//! starts, or one per key press, still gives the timing away.
 //!
 //! **Attacker-influenced text goes in a value, never a key or a name.**
 //! Keys and event names are written without encoding, so they are
@@ -185,6 +187,70 @@ fn next_seq() -> u64 {
 
 fn micros_since_origin(at: Instant) -> u128 {
     at.saturating_duration_since(origin()).as_micros()
+}
+
+pub const SENSITIVE_GRAIN_US: u128 = 10_000_000;
+
+fn floor_to_grain(us: u128) -> u128 {
+    us - us % SENSITIVE_GRAIN_US
+}
+
+#[derive(Clone, Copy)]
+enum Resolution {
+    Exact,
+    Coarse,
+}
+
+impl Resolution {
+    fn point(self, at_us: u128) -> String {
+        match self {
+            Resolution::Exact => format!("t_us={at_us}"),
+            Resolution::Coarse => format!(
+                "t_us={} grain_us={SENSITIVE_GRAIN_US}",
+                floor_to_grain(at_us)
+            ),
+        }
+    }
+
+    fn interval(self, start_us: u128, elapsed_us: u128) -> String {
+        match self {
+            Resolution::Exact => format!("t_us={start_us} dur_us={elapsed_us}"),
+            Resolution::Coarse => {
+                let start = floor_to_grain(start_us);
+                let end = floor_to_grain(start_us + elapsed_us) + SENSITIVE_GRAIN_US;
+                format!(
+                    "t_us={start} dur_us={} grain_us={SENSITIVE_GRAIN_US}",
+                    end - start
+                )
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct CoarseLen(&'static str);
+
+impl CoarseLen {
+    pub fn of(value: impl AsRef<[u8]>) -> Self {
+        Self(match value.as_ref().len() {
+            0 => "0",
+            1..=63 => "1-63",
+            64..=1023 => "64-1023",
+            _ => "1024+",
+        })
+    }
+}
+
+impl std::fmt::Display for CoarseLen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::fmt::Debug for CoarseLen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
 }
 
 /// How much to emit. Read once from `SPAN_LINES`.
@@ -413,6 +479,7 @@ impl Trace {
             name,
             self.inherited_parent.clone(),
             Detail::Session,
+            Resolution::Exact,
         )
     }
 }
@@ -476,11 +543,18 @@ pub struct Span {
     attrs: String,
     /// The detail level at which this span is worth emitting.
     needs: Detail,
+    resolution: Resolution,
     emitted: bool,
 }
 
 impl Span {
-    fn new(trace: Trace, name: &'static str, parent: Option<String>, needs: Detail) -> Self {
+    fn new(
+        trace: Trace,
+        name: &'static str,
+        parent: Option<String>,
+        needs: Detail,
+        resolution: Resolution,
+    ) -> Self {
         // One clock read, not two. `dur_us` is derived from `started` while
         // `t_us` is published from `start_us`, so reading the clock twice
         // made the published interval end later than the measured one by
@@ -495,8 +569,15 @@ impl Span {
             start_us: micros_since_origin(started),
             attrs: String::new(),
             needs,
+            resolution,
             emitted: false,
         }
+    }
+
+    #[must_use]
+    pub fn sensitive(mut self) -> Self {
+        self.resolution = Resolution::Coarse;
+        self
     }
 
     /// A child span.
@@ -513,6 +594,7 @@ impl Span {
             name,
             Some(self.id.clone()),
             self.needs.max(Detail::Session),
+            self.resolution,
         )
     }
 
@@ -525,6 +607,7 @@ impl Span {
             name,
             Some(self.id.clone()),
             Detail::Frames,
+            self.resolution,
         )
     }
 
@@ -575,12 +658,12 @@ impl Span {
             return None;
         }
         let mut line = format!(
-            "event={} trace={} parent={} seq={} t_us={}",
+            "event={} trace={} parent={} seq={} {}",
             encode(name),
             self.trace.id,
             self.id,
             next_seq(),
-            micros_since_origin(Instant::now()),
+            self.resolution.point(micros_since_origin(Instant::now())),
         );
         for (k, v) in attrs {
             let _ = write!(line, " {}={}", encode(k), encode(v));
@@ -595,14 +678,14 @@ impl Span {
             return None;
         }
         Some(format!(
-            "span={} trace={} id={} parent={} seq={} t_us={} dur_us={}{}",
+            "span={} trace={} id={} parent={} seq={} {}{}",
             encode(self.name),
             self.trace.id,
             self.id,
             self.parent.as_deref().unwrap_or("-"),
             next_seq(),
-            self.start_us,
-            self.started.elapsed().as_micros(),
+            self.resolution
+                .interval(self.start_us, self.started.elapsed().as_micros()),
             self.attrs,
         ))
     }
@@ -1745,6 +1828,197 @@ mod tests {
                 fields.iter().find(|(k, _)| k == "after").unwrap().1,
                 "sentinel"
             );
+        }
+    }
+
+    fn an_hour_from_now_so_elapsed_is_zero() -> Instant {
+        Instant::now() + std::time::Duration::from_secs(3600)
+    }
+
+    fn started_ago(us: u64) -> Instant {
+        Instant::now()
+            .checked_sub(std::time::Duration::from_micros(us))
+            .expect("the machine must have been up for a few seconds")
+    }
+
+    fn clock_fields(line: &str) -> String {
+        line.split_whitespace()
+            .filter(|f| {
+                ["t_us=", "dur_us=", "grain_us="]
+                    .iter()
+                    .any(|key| f.starts_with(key))
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn assert_coarse(line: &str) {
+        assert_eq!(field(line, "grain_us"), 10_000_000, "{line}");
+        assert_eq!(field(line, "t_us") % 10_000_000, 0, "{line}");
+        if line.starts_with("span=") {
+            let duration = field(line, "dur_us");
+            assert!(
+                duration >= 10_000_000 && duration % 10_000_000 == 0,
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_sensitive_span_publishes_whole_grains_that_enclose_the_true_interval() {
+        let t = Trace::adopt("4bf92f3577b34da6a3ce929d0e0e4736", Detail::Session).unwrap();
+        for (case, start_us, started, expected) in [
+            (
+                "inside one grain",
+                1_234_567,
+                started_ago(2_000_000),
+                "t_us=0 dur_us=10000000 grain_us=10000000",
+            ),
+            (
+                "crossing one boundary",
+                9_000_000,
+                started_ago(2_000_000),
+                "t_us=0 dur_us=20000000 grain_us=10000000",
+            ),
+            (
+                "crossing two boundaries",
+                19_000_000,
+                started_ago(12_000_000),
+                "t_us=10000000 dur_us=30000000 grain_us=10000000",
+            ),
+            (
+                "starting on a boundary",
+                20_000_000,
+                started_ago(2_000_000),
+                "t_us=20000000 dur_us=10000000 grain_us=10000000",
+            ),
+            (
+                "zero elapsed inside a grain",
+                9_999_999,
+                an_hour_from_now_so_elapsed_is_zero(),
+                "t_us=0 dur_us=10000000 grain_us=10000000",
+            ),
+            (
+                "zero elapsed on a boundary",
+                20_000_000,
+                an_hour_from_now_so_elapsed_is_zero(),
+                "t_us=20000000 dur_us=10000000 grain_us=10000000",
+            ),
+        ] {
+            let mut span = t.span("auth.attempt").sensitive();
+            span.start_us = start_us;
+            span.started = started;
+            assert_eq!(clock_fields(&record(span)), expected, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_sensitive_span_is_coarse_however_it_ends() {
+        let t = Trace::adopt("4bf92f3577b34da6a3ce929d0e0e4736", Detail::Session).unwrap();
+        let shape = "span=auth.attempt trace=4bf92f3577b34da6a3ce929d0e0e4736 id=<id> parent=- seq=<n> t_us=<n> dur_us=<n> grain_us=10000000 outcome=denied";
+
+        let dropped = record(t.span("auth.attempt").sensitive().attr("outcome", "denied"));
+        assert_coarse(&dropped);
+        assert_eq!(skeleton(&dropped), shape);
+
+        t.span("auth.attempt")
+            .attr("outcome", "denied")
+            .sensitive()
+            .end();
+        let ended = drain().pop().expect("end() must emit");
+        assert_coarse(&ended);
+        assert_eq!(skeleton(&ended), shape);
+
+        let panicked = std::panic::catch_unwind(|| {
+            let t = Trace::adopt("4bf92f3577b34da6a3ce929d0e0e4736", Detail::Session).unwrap();
+            let _span = t.span("auth.attempt").sensitive().attr("outcome", "denied");
+            std::panic::panic_any("boom");
+        });
+        assert!(panicked.is_err(), "the test's own panic must have fired");
+        let unwound = drain().pop().expect("a panic must emit");
+        assert_coarse(&unwound);
+        assert_eq!(skeleton(&unwound), format!("{shape} status=panic"));
+    }
+
+    #[test]
+    fn everything_inside_a_sensitive_span_is_coarse() {
+        let t = Trace::adopt("4bf92f3577b34da6a3ce929d0e0e4736", Detail::Frames).unwrap();
+        let auth = t.span("auth.attempt").sensitive();
+        let child = auth.child("auth.pam");
+        let frame = auth.frame_child("frame.present");
+        let grandchild = child.child("auth.module");
+
+        let event = event_of(&auth, "auth.result", &[("outcome", "denied")]);
+        assert_coarse(&event);
+        assert_eq!(
+            skeleton(&event),
+            "event=auth.result trace=4bf92f3577b34da6a3ce929d0e0e4736 parent=<id> seq=<n> t_us=<n> grain_us=10000000 outcome=denied"
+        );
+        assert_coarse(&event_of(&grandchild, "auth.result", &[]));
+        for span in [grandchild, frame, child] {
+            assert_coarse(&record(span));
+        }
+    }
+
+    #[test]
+    fn ordinary_records_beside_a_sensitive_span_stay_exact() {
+        let t = Trace::adopt("4bf92f3577b34da6a3ce929d0e0e4736", Detail::Session).unwrap();
+        let mut root = t.span("lock.session").attr("outcome", "Unlocked");
+        root.start_us = 1_234_567;
+        root.started = an_hour_from_now_so_elapsed_is_zero();
+        let auth = root.child("auth.attempt").sensitive();
+
+        let sibling = record(root.child("flow.phase"));
+        assert_eq!(
+            skeleton(&sibling),
+            "span=flow.phase trace=4bf92f3577b34da6a3ce929d0e0e4736 id=<id> parent=<id> seq=<n> t_us=<n> dur_us=<n>"
+        );
+        let event = event_of(&root, "flow.transition", &[("to", "Locked")]);
+        assert_eq!(
+            skeleton(&event),
+            "event=flow.transition trace=4bf92f3577b34da6a3ce929d0e0e4736 parent=<id> seq=<n> t_us=<n> to=Locked"
+        );
+        assert_coarse(&record(auth));
+
+        let root = record(root);
+        assert_eq!(clock_fields(&root), "t_us=1234567 dur_us=0");
+        assert_eq!(
+            skeleton(&root),
+            "span=lock.session trace=4bf92f3577b34da6a3ce929d0e0e4736 id=<id> parent=- seq=<n> t_us=<n> dur_us=<n> outcome=Unlocked"
+        );
+    }
+
+    #[test]
+    fn a_coarse_length_replaces_a_value_in_a_record() {
+        let t = Trace::adopt("4bf92f3577b34da6a3ce929d0e0e4736", Detail::Session).unwrap();
+        let shape = "span=auth.attempt trace=4bf92f3577b34da6a3ce929d0e0e4736 id=<id> parent=- seq=<n> t_us=<n> dur_us=<n> secret_len=1-63";
+        for password in ["hunter2", "correct-horse-battery-staple"] {
+            let through_attr = record(
+                t.span("auth.attempt")
+                    .attr("secret_len", CoarseLen::of(password)),
+            );
+            assert_eq!(skeleton(&through_attr), shape);
+
+            let mut span = t.span("auth.attempt");
+            span.set("secret_len", CoarseLen::of(String::from(password)));
+            assert_eq!(skeleton(&record(span)), shape);
+        }
+    }
+
+    #[test]
+    fn a_coarse_length_changes_only_at_its_bucket_edges() {
+        for (bytes, bucket) in [
+            (0, "0"),
+            (1, "1-63"),
+            (63, "1-63"),
+            (64, "64-1023"),
+            (1023, "64-1023"),
+            (1024, "1024+"),
+            (1_000_000, "1024+"),
+        ] {
+            let len = CoarseLen::of(vec![b'x'; bytes]);
+            assert_eq!(format!("{len}"), bucket, "{bytes} bytes");
+            assert_eq!(format!("{len:?}"), bucket, "{bytes} bytes");
         }
     }
 }
