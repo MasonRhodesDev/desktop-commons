@@ -59,7 +59,7 @@ owner = ""
 internal = ["hyprstate", "dials", "monitor-profiles", "slint-kit", "schema-tui"]
 external = ["Git dependency resolution"]
 risk = "high"
-notes = "dials pins an older hyprstate-fsm revision and schema-tui consumers are not manifest-pinned despite lockfile convergence."
+notes = "Repositories pin different revisions of the same internal crates. hyprstate pins a newer monitor-profiles than dials, linux-multi-theme-toggle and vigil. dials and vigil pin different slint-kit revisions. linux-multi-theme-toggle and wayland-voice-dictation pin different schema-tui revisions."
 barriers = ["BAR-005", "BAR-007", "BAR-022", "BAR-023"]
 
 [[concern]]
