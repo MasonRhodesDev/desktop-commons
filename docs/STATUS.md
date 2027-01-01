@@ -69,8 +69,9 @@ locally from a `--head` srpm.
   directive-conf; extract on second consumer.
 - **Slint idle runtime implemented** (2026-08-20): Vigil-lock thermal evidence
   exposed fixed 16 ms loops and pre-dirty fullscreen buffer acquisition.
-  `slint-idle-runtime` 0.1.0 implements the event-driven shared-runtime boundary,
-  coalescing wake, dirty outputs, idle metrics, and fake-clock gates.
+  `hypr-slint-runtime` 0.1.0 implemented the event-driven shared-runtime boundary,
+  coalescing wake, dirty outputs, idle metrics, and fake-clock gates. The current
+  release is 0.2.0, which renames the crate to `slint-idle-runtime`.
 - lmtt is on zbus 4 — bump to 5 when touched.
 
 ## Resuming on a fresh machine

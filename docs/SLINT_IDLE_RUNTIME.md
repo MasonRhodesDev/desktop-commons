@@ -1,6 +1,8 @@
 # Slint idle runtime
 
-Status: **implemented as `slint-idle-runtime` 0.1.0** (2026-08-20).
+Status: **implemented**. The current release is `slint-idle-runtime` 0.2.0. It
+renames the first implementation, `hypr-slint-runtime` 0.1.0 (2026-08-20), and
+does not change the source code.
 
 Decision record: [ADR 0002](adr/0002-event-driven-slint-runtime.md).
 
