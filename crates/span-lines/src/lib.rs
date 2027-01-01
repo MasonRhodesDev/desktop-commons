@@ -58,6 +58,11 @@
 //! alone cannot tell you, because spans emit at their end. `seq` totally
 //! orders this process's records when two land in the same microsecond.
 //!
+//! A span marked with [`Span::sensitive`] is the exception. It has no
+//! `t_us` and its `dur_us` is rounded up, so it is not an interval and
+//! only `seq` orders it. An event inside one has its `t_us` rounded down
+//! to a multiple of `grain_us`.
+//!
 //! Across processes, use journald's `__MONOTONIC_TIMESTAMP`
 //! (`journalctl -o short-precise`, or `-o json`); `t_us` is per-process and
 //! is not comparable between them.
@@ -116,9 +121,13 @@
 //! writes its duration rounded up to whole grains and no `t_us`, because
 //! journald stamps its end exactly and even a rounded start would then bound
 //! the duration. The number of grains still shows. A marked span that the
-//! level filter disables protects nothing inside it. An ordinary span or
-//! event that starts with the sensitive work, or one per key press, still
-//! gives the timing away.
+//! level filter disables protects nothing inside it.
+//!
+//! The mark does not hide when a record was written. journald stamps every
+//! event and every span end exactly, marked or not. So an event written when
+//! the sensitive work starts, a child span that ends during it, or one record
+//! per key press still gives the timing away. An ordinary span that starts
+//! with the sensitive work does too, because its `t_us` is exact.
 //!
 //! **Attacker-influenced text goes in a value, never a key or a name.**
 //! Keys and event names are written without encoding, so they are
@@ -537,7 +546,8 @@ pub struct Span {
     parent: Option<String>,
     started: Instant,
     /// Microseconds from [`origin`] to this span's start. Emitted as
-    /// `t_us`, which is what makes a span an interval rather than a point.
+    /// `t_us`, which is what makes a span an interval rather than a point,
+    /// unless the span is sensitive: then it is not emitted.
     start_us: u128,
     attrs: String,
     /// The detail level at which this span is worth emitting.
