@@ -112,10 +112,13 @@
 //! and commonly by `adm`/`wheel`, so write a [`CoarseLen`] in place of a
 //! password, PAM prompt, username or monitor serial. An exact `dur_us` is a
 //! keystroke-timing side channel, so mark the span with [`Span::sensitive`]
-//! or `tracing_layer::SENSITIVE`. A marked span that the level filter
-//! disables protects nothing inside it. journald still stamps the end of a
-//! span and every event exactly, so a record written when the sensitive work
-//! starts, or one per key press, still gives the timing away.
+//! before you open a child, or with `tracing_layer::SENSITIVE`. A marked span
+//! writes its duration rounded up to whole grains and no `t_us`, because
+//! journald stamps its end exactly and even a rounded start would then bound
+//! the duration. The number of grains still shows. A marked span that the
+//! level filter disables protects nothing inside it. An ordinary span or
+//! event that starts with the sensitive work, or one per key press, still
+//! gives the timing away.
 //!
 //! **Attacker-influenced text goes in a value, never a key or a name.**
 //! Keys and event names are written without encoding, so they are
@@ -215,14 +218,10 @@ impl Resolution {
     fn interval(self, start_us: u128, elapsed_us: u128) -> String {
         match self {
             Resolution::Exact => format!("t_us={start_us} dur_us={elapsed_us}"),
-            Resolution::Coarse => {
-                let start = floor_to_grain(start_us);
-                let end = floor_to_grain(start_us + elapsed_us) + SENSITIVE_GRAIN_US;
-                format!(
-                    "t_us={start} dur_us={} grain_us={SENSITIVE_GRAIN_US}",
-                    end - start
-                )
-            }
+            Resolution::Coarse => format!(
+                "dur_us={} grain_us={SENSITIVE_GRAIN_US}",
+                elapsed_us.div_ceil(SENSITIVE_GRAIN_US).max(1) * SENSITIVE_GRAIN_US
+            ),
         }
     }
 }
@@ -1853,69 +1852,55 @@ mod tests {
     }
 
     fn assert_coarse(line: &str) {
-        assert_eq!(field(line, "grain_us"), 10_000_000, "{line}");
-        assert_eq!(field(line, "t_us") % 10_000_000, 0, "{line}");
         if line.starts_with("span=") {
-            let duration = field(line, "dur_us");
-            assert!(
-                duration >= 10_000_000 && duration % 10_000_000 == 0,
+            assert_eq!(
+                clock_fields(line),
+                "dur_us=10000000 grain_us=10000000",
                 "{line}"
             );
+        } else {
+            assert_eq!(field(line, "grain_us"), 10_000_000, "{line}");
+            assert_eq!(field(line, "t_us") % 10_000_000, 0, "{line}");
         }
     }
 
     #[test]
-    fn a_sensitive_span_publishes_whole_grains_that_enclose_the_true_interval() {
+    fn a_sensitive_span_writes_the_same_clock_fields_wherever_it_starts() {
         let t = Trace::adopt("4bf92f3577b34da6a3ce929d0e0e4736", Detail::Session).unwrap();
-        for (case, start_us, started, expected) in [
-            (
-                "inside one grain",
-                1_234_567,
-                started_ago(2_000_000),
-                "t_us=0 dur_us=10000000 grain_us=10000000",
-            ),
-            (
-                "crossing one boundary",
-                9_000_000,
-                started_ago(2_000_000),
-                "t_us=0 dur_us=20000000 grain_us=10000000",
-            ),
-            (
-                "crossing two boundaries",
-                19_000_000,
-                started_ago(12_000_000),
-                "t_us=10000000 dur_us=30000000 grain_us=10000000",
-            ),
-            (
-                "starting on a boundary",
-                20_000_000,
-                started_ago(2_000_000),
-                "t_us=20000000 dur_us=10000000 grain_us=10000000",
-            ),
-            (
-                "zero elapsed inside a grain",
-                9_999_999,
-                an_hour_from_now_so_elapsed_is_zero(),
-                "t_us=0 dur_us=10000000 grain_us=10000000",
-            ),
-            (
-                "zero elapsed on a boundary",
-                20_000_000,
-                an_hour_from_now_so_elapsed_is_zero(),
-                "t_us=20000000 dur_us=10000000 grain_us=10000000",
-            ),
+        for start_us in [0, 10_050_000, 19_900_000, 20_000_000, 3_600_000_000] {
+            for (started, expected) in [
+                (
+                    an_hour_from_now_so_elapsed_is_zero(),
+                    "dur_us=10000000 grain_us=10000000",
+                ),
+                (started_ago(200_000), "dur_us=10000000 grain_us=10000000"),
+                (started_ago(2_700_000), "dur_us=10000000 grain_us=10000000"),
+                (started_ago(12_000_000), "dur_us=20000000 grain_us=10000000"),
+            ] {
+                let mut span = t.span("auth.attempt").sensitive();
+                span.start_us = start_us;
+                span.started = started;
+                assert_eq!(clock_fields(&record(span)), expected, "start {start_us}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_sensitive_duration_is_rounded_up_to_whole_grains() {
+        for (elapsed_us, expected) in [
+            (0, "dur_us=10000000 grain_us=10000000"),
+            (1, "dur_us=10000000 grain_us=10000000"),
+            (10_000_000, "dur_us=10000000 grain_us=10000000"),
+            (10_000_001, "dur_us=20000000 grain_us=10000000"),
         ] {
-            let mut span = t.span("auth.attempt").sensitive();
-            span.start_us = start_us;
-            span.started = started;
-            assert_eq!(clock_fields(&record(span)), expected, "{case}");
+            assert_eq!(Resolution::Coarse.interval(5, elapsed_us), expected);
         }
     }
 
     #[test]
     fn a_sensitive_span_is_coarse_however_it_ends() {
         let t = Trace::adopt("4bf92f3577b34da6a3ce929d0e0e4736", Detail::Session).unwrap();
-        let shape = "span=auth.attempt trace=4bf92f3577b34da6a3ce929d0e0e4736 id=<id> parent=- seq=<n> t_us=<n> dur_us=<n> grain_us=10000000 outcome=denied";
+        let shape = "span=auth.attempt trace=4bf92f3577b34da6a3ce929d0e0e4736 id=<id> parent=- seq=<n> dur_us=<n> grain_us=10000000 outcome=denied";
 
         let dropped = record(t.span("auth.attempt").sensitive().attr("outcome", "denied"));
         assert_coarse(&dropped);

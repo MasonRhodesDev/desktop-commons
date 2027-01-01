@@ -817,13 +817,11 @@ mod tests {
     fn assert_coarse(line: &str) {
         let number = |key: &str| field(line, key).parse::<u128>().unwrap();
         assert_eq!(number("grain_us"), 10_000_000, "{line}");
-        assert_eq!(number("t_us") % 10_000_000, 0, "{line}");
         if line.starts_with("span=") {
-            let duration = number("dur_us");
-            assert!(
-                duration >= 10_000_000 && duration % 10_000_000 == 0,
-                "{line}"
-            );
+            assert_eq!(number("dur_us"), 10_000_000, "{line}");
+            assert!(!keys(line).contains(&"t_us"), "{line}");
+        } else {
+            assert_eq!(number("t_us") % 10_000_000, 0, "{line}");
         }
         assert!(!line.contains("span_lines"), "marker leaked: {line}");
     }
@@ -864,7 +862,7 @@ mod tests {
         );
         let via_direct = crate::test_drain();
         let expected = [
-            "span", "trace", "id", "parent", "seq", "t_us", "dur_us", "grain_us", "outcome",
+            "span", "trace", "id", "parent", "seq", "dur_us", "grain_us", "outcome",
         ];
         assert_eq!(keys(&via_layer[0]), expected);
         assert_eq!(keys(&via_direct[0]), expected);
